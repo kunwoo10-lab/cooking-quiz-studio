@@ -1,0 +1,1182 @@
+/**
+ * Cooking Quiz Studio — 2D Canvas Renderer (60Hz Optimized for Galaxy Tab S6 Lite).
+ *
+ * Uses the exact same WORLD_WIDTH / WORLD_HEIGHT / tile units defined in kitchen.js
+ * so a future 3D renderer can drop in alongside this module without changing game logic.
+ */
+
+import {
+  WORLD_WIDTH,
+  WORLD_HEIGHT,
+  INGREDIENTS,
+  getChopResult,
+  getMixResult,
+  getCookResult,
+  isCookedOnStove,
+  matchPlateToRecipe,
+} from './kitchen.js';
+
+const MAX_PARTICLES = 80;
+const MAX_POPUPS = 12;
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
+function drawFillRoundRect(ctx, x, y, w, h, r, fill) {
+  roundRectPath(ctx, x, y, w, h, r);
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+
+function drawStrokeRoundRect(ctx, x, y, w, h, r, stroke, lineWidth = 2) {
+  roundRectPath(ctx, x, y, w, h, r);
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = lineWidth;
+  ctx.stroke();
+}
+
+export function createRenderer2D(canvas) {
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const bgCanvas = document.createElement('canvas');
+  const bgCtx = bgCanvas.getContext('2d');
+
+  let viewW = 1000;
+  let viewH = 600;
+  let dpr = 1;
+  let tileSize = 56;
+  let originX = 0;
+  let originY = 0;
+  let animTime = 0;
+  let steamTimer = 0;
+
+  // Fixed-cap effect pools
+  const particles = [];
+  const popups = [];
+
+  function spawnParticle(x, y, vx, vy, size, color, life, gravity = 0) {
+    if (particles.length >= MAX_PARTICLES) {
+      particles.shift();
+    }
+    particles.push({ x, y, vx, vy, size, color, life, maxLife: life, gravity });
+  }
+
+  function spawnPopup(x, y, text, color = '#2E211B') {
+    if (popups.length >= MAX_POPUPS) {
+      popups.shift();
+    }
+    popups.push({ x, y, text, color, life: 1.05, maxLife: 1.05 });
+  }
+
+  function pushEffect(evt) {
+    if (!evt) return;
+    const wx = typeof evt.x === 'number' ? evt.x : WORLD_WIDTH / 2;
+    const wy = typeof evt.y === 'number' ? evt.y : WORLD_HEIGHT / 2;
+
+    switch (evt.type) {
+      case 'chop': {
+        const col = INGREDIENTS[evt.itemId]?.color || '#E8D5B7';
+        for (let i = 0; i < 4; i += 1) {
+          spawnParticle(
+            wx,
+            wy - 0.1,
+            (Math.random() - 0.5) * 1.8,
+            -0.8 - Math.random() * 1.2,
+            0.055 + Math.random() * 0.03,
+            col,
+            0.35 + Math.random() * 0.18,
+            4.5,
+          );
+        }
+        break;
+      }
+      case 'chop_done':
+      case 'mix_done':
+      case 'cook_done': {
+        for (let i = 0; i < 8; i += 1) {
+          const ang = (Math.PI * 2 * i) / 8;
+          spawnParticle(
+            wx,
+            wy - 0.1,
+            Math.cos(ang) * 1.2,
+            Math.sin(ang) * 1.2 - 0.4,
+            0.06,
+            evt.color || '#F2A93B',
+            0.48,
+            1.2,
+          );
+        }
+        if (evt.text) spawnPopup(wx, wy - 0.45, evt.text, evt.color || '#3B9A62');
+        break;
+      }
+      case 'mix': {
+        const col = INGREDIENTS[evt.itemId]?.color || '#D9436D';
+        for (let i = 0; i < 3; i += 1) {
+          spawnParticle(
+            wx + (Math.random() - 0.5) * 0.2,
+            wy - 0.15,
+            (Math.random() - 0.5) * 1.2,
+            -1.0 - Math.random() * 0.8,
+            0.05,
+            col,
+            0.32,
+            3.0,
+          );
+        }
+        break;
+      }
+      case 'wash': {
+        for (let i = 0; i < 3; i += 1) {
+          spawnParticle(
+            wx + (Math.random() - 0.5) * 0.35,
+            wy - 0.1,
+            (Math.random() - 0.5) * 0.8,
+            -0.9 - Math.random() * 0.8,
+            0.06 + Math.random() * 0.04,
+            '#D8F3FF',
+            0.45,
+            -0.6,
+          );
+        }
+        break;
+      }
+      case 'wash_done': {
+        for (let i = 0; i < 8; i += 1) {
+          spawnParticle(
+            wx + (Math.random() - 0.5) * 0.4,
+            wy - 0.1,
+            (Math.random() - 0.5) * 1.5,
+            -1.2 - Math.random() * 0.8,
+            0.07,
+            i % 2 === 0 ? '#FFFFFF' : '#7FD1F7',
+            0.55,
+            -0.5,
+          );
+        }
+        if (evt.text) spawnPopup(wx, wy - 0.45, evt.text, '#2579B0');
+        break;
+      }
+      case 'serve': {
+        const palette = ['#F2A93B', '#3B9A62', '#E04B3E', '#FFF3C4', '#D9436D'];
+        for (let i = 0; i < 16; i += 1) {
+          const ang = -Math.PI + Math.random() * Math.PI * 2;
+          const spd = 1.0 + Math.random() * 2.1;
+          spawnParticle(
+            wx,
+            wy - 0.15,
+            Math.cos(ang) * spd,
+            Math.sin(ang) * spd - 1.0,
+            0.075,
+            palette[i % palette.length],
+            0.65 + Math.random() * 0.3,
+            3.2,
+          );
+        }
+        if (evt.text) spawnPopup(wx, wy - 0.55, evt.text, evt.color || '#3B9A62');
+        break;
+      }
+      case 'burn': {
+        for (let i = 0; i < 12; i += 1) {
+          spawnParticle(
+            wx + (Math.random() - 0.5) * 0.35,
+            wy - 0.2,
+            (Math.random() - 0.5) * 0.8,
+            -1.4 - Math.random() * 1.2,
+            0.09 + Math.random() * 0.06,
+            i % 2 === 0 ? '#3E3632' : '#7A6860',
+            0.8,
+            -0.4,
+          );
+        }
+        if (evt.text) spawnPopup(wx, wy - 0.5, evt.text, '#C83E37');
+        break;
+      }
+      case 'trash':
+      case 'pickup':
+      case 'drop': {
+        if (evt.text) spawnPopup(wx, wy - 0.4, evt.text, evt.color || '#6E4C3B');
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  function rebuildStaticBackground() {
+    bgCanvas.width = Math.max(1, Math.round(viewW * dpr));
+    bgCanvas.height = Math.max(1, Math.round(viewH * dpr));
+    bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Warm bistro dining backdrop surrounding the kitchen
+    const bgGrad = bgCtx.createLinearGradient(0, 0, 0, viewH);
+    bgGrad.addColorStop(0, '#E9D9C5');
+    bgGrad.addColorStop(1, '#D5BEA2');
+    bgCtx.fillStyle = bgGrad;
+    bgCtx.fillRect(0, 0, viewW, viewH);
+
+    // Subtle soft kitchen drop shadow
+    const kw = WORLD_WIDTH * tileSize;
+    const kh = WORLD_HEIGHT * tileSize;
+    drawFillRoundRect(bgCtx, originX - 8, originY - 6, kw + 16, kh + 20, 18, 'rgba(65, 42, 26, 0.22)');
+
+    // Checkerboard kitchen floor tiles
+    for (let row = 0; row < WORLD_HEIGHT; row += 1) {
+      for (let col = 0; col < WORLD_WIDTH; col += 1) {
+        const tx = originX + col * tileSize;
+        const ty = originY + row * tileSize;
+        const isLight = (row + col) % 2 === 0;
+        bgCtx.fillStyle = isLight ? '#FBF3E5' : '#EFE1CA';
+        bgCtx.fillRect(tx, ty, tileSize + 0.5, tileSize + 0.5);
+
+        // Subtle grout highlight
+        bgCtx.strokeStyle = 'rgba(138, 108, 82, 0.12)';
+        bgCtx.lineWidth = 1;
+        bgCtx.strokeRect(tx + 0.5, ty + 0.5, tileSize - 1, tileSize - 1);
+      }
+    }
+
+    // Soft interior ambient rim along top wall
+    const shadeGrad = bgCtx.createLinearGradient(0, originY + tileSize, 0, originY + tileSize * 1.45);
+    shadeGrad.addColorStop(0, 'rgba(65, 42, 26, 0.16)');
+    shadeGrad.addColorStop(1, 'rgba(65, 42, 26, 0)');
+    bgCtx.fillStyle = shadeGrad;
+    bgCtx.fillRect(originX + tileSize * 0.1, originY + tileSize, kw - tileSize * 0.2, tileSize * 0.45);
+  }
+
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
+    viewW = Math.max(320, Math.round(rect.width || window.innerWidth));
+    viewH = Math.max(240, Math.round(rect.height || window.innerHeight));
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    canvas.width = Math.round(viewW * dpr);
+    canvas.height = Math.round(viewH * dpr);
+
+    // Reserve clean breathing room for top order cards/HUD & bottom tablet controls
+    const topReserve = Math.min(126, Math.max(106, viewH * 0.18));
+    const bottomReserve = Math.min(54, Math.max(40, viewH * 0.068));
+    const sideReserve = Math.min(120, Math.max(36, viewW * 0.095));
+
+    const availW = Math.max(200, viewW - sideReserve * 2);
+    const availH = Math.max(160, viewH - topReserve - bottomReserve);
+
+    tileSize = Math.floor(Math.min(availW / WORLD_WIDTH, availH / WORLD_HEIGHT));
+    tileSize = Math.max(24, Math.min(tileSize, 88));
+
+    const kw = WORLD_WIDTH * tileSize;
+    const kh = WORLD_HEIGHT * tileSize;
+    originX = Math.round((viewW - kw) / 2);
+    originY = Math.round(topReserve + (availH - kh) / 2);
+
+    rebuildStaticBackground();
+  }
+
+  function drawProgressBar(x, y, w, h, ratio, fill, bg = 'rgba(46,33,27,0.72)') {
+    drawFillRoundRect(ctx, x, y, w, h, h / 2, bg);
+    if (ratio > 0.01) {
+      drawFillRoundRect(ctx, x + 1.5, y + 1.5, Math.max(2, (w - 3) * Math.min(ratio, 1)), h - 3, h / 2, fill);
+    }
+  }
+
+  function drawBadge(x, y, text, bg = '#D95B38', fg = '#FFFFFF') {
+    const r = Math.max(9, tileSize * 0.17);
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#FFF8EE';
+    ctx.stroke();
+
+    ctx.fillStyle = fg;
+    ctx.font = `700 ${Math.round(r * 1.15)}px "Noto Sans KR", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(text), x, y + 0.5);
+  }
+
+  function drawIngredientGraphic(cx, cy, size, id, state) {
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    if (state === 'burnt') {
+      // Charred lump with subtle smoke dots
+      ctx.fillStyle = '#2F2725';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, size * 0.44, size * 0.34, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#4A3E39';
+      ctx.beginPath();
+      ctx.arc(-size * 0.14, -size * 0.08, size * 0.14, 0, Math.PI * 2);
+      ctx.arc(size * 0.15, size * 0.05, size * 0.11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    switch (id) {
+      case 'tomato': {
+        if (state === 'raw') {
+          ctx.fillStyle = '#E04B3E';
+          ctx.beginPath();
+          ctx.arc(0, size * 0.04, size * 0.36, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#F28B7E';
+          ctx.beginPath();
+          ctx.arc(-size * 0.11, -size * 0.09, size * 0.1, 0, Math.PI * 2);
+          ctx.fill();
+          // Green stem
+          ctx.fillStyle = '#3B9A62';
+          ctx.beginPath();
+          ctx.ellipse(0, -size * 0.3, size * 0.14, size * 0.07, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (state === 'chopped') {
+          for (let i = -1; i <= 1; i += 1) {
+            ctx.fillStyle = '#E04B3E';
+            ctx.beginPath();
+            ctx.arc(i * size * 0.14, Math.abs(i) * size * 0.06, size * 0.21, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#F6B1A8';
+            ctx.beginPath();
+            ctx.arc(i * size * 0.14, Math.abs(i) * size * 0.06, size * 0.13, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (state === 'puree') {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(0, 0, size * 0.38, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#D94336';
+          ctx.beginPath();
+          ctx.arc(0, 0, size * 0.3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#F29A8E';
+          ctx.lineWidth = Math.max(1.5, size * 0.05);
+          ctx.beginPath();
+          ctx.arc(0, 0, size * 0.16, 0.3, Math.PI * 1.35);
+          ctx.stroke();
+        } else if (state === 'soup') {
+          ctx.fillStyle = '#FFF9F0';
+          ctx.beginPath();
+          ctx.arc(0, 0, size * 0.42, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#D4BFA8';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.fillStyle = '#E25536';
+          ctx.beginPath();
+          ctx.arc(0, 0, size * 0.31, 0, Math.PI * 2);
+          ctx.fill();
+          // Cream swirl & basil leaf
+          ctx.strokeStyle = '#FFF2DA';
+          ctx.lineWidth = Math.max(1.5, size * 0.06);
+          ctx.beginPath();
+          ctx.arc(0, 0, size * 0.14, 0, Math.PI * 1.4);
+          ctx.stroke();
+          ctx.fillStyle = '#4CA95F';
+          ctx.beginPath();
+          ctx.ellipse(size * 0.1, -size * 0.08, size * 0.09, size * 0.05, -0.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+
+      case 'lettuce': {
+        if (state === 'raw') {
+          ctx.fillStyle = '#4CA95F';
+          for (let i = 0; i < 5; i += 1) {
+            const ang = (i * Math.PI * 2) / 5;
+            ctx.beginPath();
+            ctx.arc(Math.cos(ang) * size * 0.16, Math.sin(ang) * size * 0.16, size * 0.22, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = '#8AD979';
+          ctx.beginPath();
+          ctx.arc(0, 0, size * 0.24, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = '#58BC68';
+          ctx.beginPath();
+          ctx.ellipse(-size * 0.12, -size * 0.05, size * 0.24, size * 0.1, 0.35, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#7ED96E';
+          ctx.beginPath();
+          ctx.ellipse(size * 0.1, size * 0.06, size * 0.26, size * 0.1, -0.3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#3B9A62';
+          ctx.beginPath();
+          ctx.ellipse(0, -size * 0.12, size * 0.22, size * 0.08, -0.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+
+      case 'meat': {
+        if (state === 'raw') {
+          ctx.fillStyle = '#C94B53';
+          drawFillRoundRect(ctx, -size * 0.36, -size * 0.26, size * 0.72, size * 0.52, size * 0.16, '#C94B53');
+          ctx.strokeStyle = '#F2C1C4';
+          ctx.lineWidth = Math.max(1.5, size * 0.06);
+          ctx.beginPath();
+          ctx.moveTo(-size * 0.18, -size * 0.12);
+          ctx.quadraticCurveTo(0, 0, size * 0.18, -size * 0.08);
+          ctx.stroke();
+        } else if (state === 'chopped') {
+          ctx.fillStyle = '#D66B6B';
+          ctx.beginPath();
+          ctx.arc(0, 0, size * 0.34, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#F0A4A4';
+          ctx.beginPath();
+          ctx.arc(-size * 0.1, -size * 0.08, size * 0.08, 0, Math.PI * 2);
+          ctx.arc(size * 0.12, size * 0.08, size * 0.07, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (state === 'cooked') {
+          ctx.fillStyle = '#6D3E2B';
+          ctx.beginPath();
+          ctx.ellipse(0, size * 0.04, size * 0.36, size * 0.29, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#874D36';
+          ctx.beginPath();
+          ctx.ellipse(0, -size * 0.02, size * 0.34, size * 0.25, 0, 0, Math.PI * 2);
+          ctx.fill();
+          // Grill sear lines
+          ctx.strokeStyle = '#472518';
+          ctx.lineWidth = Math.max(1.5, size * 0.055);
+          ctx.beginPath();
+          ctx.moveTo(-size * 0.22, -size * 0.06);
+          ctx.lineTo(size * 0.18, -size * 0.06);
+          ctx.moveTo(-size * 0.18, size * 0.08);
+          ctx.lineTo(size * 0.22, size * 0.08);
+          ctx.stroke();
+        }
+        break;
+      }
+
+      case 'bun': {
+        ctx.fillStyle = '#D49246';
+        ctx.beginPath();
+        ctx.arc(0, size * 0.04, size * 0.36, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#EEB86C';
+        ctx.beginPath();
+        ctx.arc(0, -size * 0.03, size * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+        // Sesame seeds
+        ctx.fillStyle = '#FFF3D4';
+        const seeds = [[-0.12, -0.14], [0.06, -0.17], [0.16, -0.02], [-0.04, 0.04], [-0.17, 0.04]];
+        for (const [sx, sy] of seeds) {
+          ctx.beginPath();
+          ctx.ellipse(sx * size, sy * size, size * 0.045, size * 0.025, 0.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        break;
+      }
+
+      case 'berry': {
+        if (state === 'raw') {
+          ctx.fillStyle = '#DE3E6B';
+          ctx.beginPath();
+          ctx.moveTo(0, size * 0.36);
+          ctx.bezierCurveTo(-size * 0.42, size * 0.1, -size * 0.35, -size * 0.32, 0, -size * 0.24);
+          ctx.bezierCurveTo(size * 0.35, -size * 0.32, size * 0.42, size * 0.1, 0, size * 0.36);
+          ctx.fill();
+          // Seeds
+          ctx.fillStyle = '#FFE3A8';
+          ctx.beginPath();
+          ctx.arc(-size * 0.1, -size * 0.02, size * 0.035, 0, Math.PI * 2);
+          ctx.arc(size * 0.1, -size * 0.04, size * 0.035, 0, Math.PI * 2);
+          ctx.arc(0, size * 0.12, size * 0.035, 0, Math.PI * 2);
+          ctx.fill();
+          // Leaf crown
+          ctx.fillStyle = '#3B9A62';
+          ctx.beginPath();
+          ctx.ellipse(-size * 0.08, -size * 0.27, size * 0.12, size * 0.06, -0.35, 0, Math.PI * 2);
+          ctx.ellipse(size * 0.08, -size * 0.27, size * 0.12, size * 0.06, 0.35, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Blended berry smoothie cup/jar
+          ctx.fillStyle = '#FFF5F8';
+          ctx.beginPath();
+          ctx.arc(0, 0, size * 0.36, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#E04675';
+          ctx.beginPath();
+          ctx.arc(0, 0, size * 0.28, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#F7A4BE';
+          ctx.beginPath();
+          ctx.arc(-size * 0.08, -size * 0.08, size * 0.1, 0, Math.PI * 2);
+          ctx.fill();
+          // Straw
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = Math.max(2, size * 0.07);
+          ctx.beginPath();
+          ctx.moveTo(size * 0.05, -size * 0.05);
+          ctx.lineTo(size * 0.22, -size * 0.36);
+          ctx.stroke();
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+
+    ctx.restore();
+  }
+
+  function drawPlateGraphic(cx, cy, size, plate) {
+    // Ceramic plate shadow
+    ctx.beginPath();
+    ctx.arc(cx, cy + 2, size * 0.44, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(46, 33, 27, 0.22)';
+    ctx.fill();
+
+    // Outer ceramic rim
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.44, 0, Math.PI * 2);
+    ctx.fillStyle = plate.dirty ? '#CEC4B8' : '#FFFFFF';
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = plate.dirty ? '#8F8273' : '#DCD2C5';
+    ctx.stroke();
+
+    // Inner dish
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.33, 0, Math.PI * 2);
+    ctx.fillStyle = plate.dirty ? '#B7ABA0' : '#F6EFE6';
+    ctx.fill();
+
+    if (plate.dirty) {
+      // Smudges
+      ctx.fillStyle = 'rgba(138, 72, 42, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(cx - size * 0.12, cy + size * 0.05, size * 0.15, size * 0.09, 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(92, 128, 60, 0.5)';
+      ctx.beginPath();
+      ctx.arc(cx + size * 0.14, cy - size * 0.09, size * 0.09, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    const contents = plate.contents || [];
+    if (contents.length === 0) return;
+
+    const matched = matchPlateToRecipe(contents);
+    if (matched && (matched.id === 'classic_burger' || matched.id === 'deluxe_burger')) {
+      // Crisp layered burger icon
+      const s = size * 0.65;
+      drawFillRoundRect(ctx, cx - s * 0.48, cy + s * 0.08, s * 0.96, s * 0.22, s * 0.1, '#D49246');
+      drawFillRoundRect(ctx, cx - s * 0.5, cy - s * 0.03, s, s * 0.15, s * 0.06, '#6D3E2B');
+      if (matched.id === 'deluxe_burger') {
+        drawFillRoundRect(ctx, cx - s * 0.46, cy - s * 0.13, s * 0.92, s * 0.12, s * 0.05, '#E04B3E');
+      }
+      drawFillRoundRect(ctx, cx - s * 0.52, cy - s * 0.22, s * 1.04, s * 0.12, s * 0.06, '#58BC68');
+      ctx.fillStyle = '#EEB86C';
+      ctx.beginPath();
+      ctx.arc(cx, cy - s * 0.18, s * 0.44, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#FFF3D4';
+      ctx.beginPath();
+      ctx.arc(cx - s * 0.14, cy - s * 0.34, s * 0.05, 0, Math.PI * 2);
+      ctx.arc(cx + s * 0.12, cy - s * 0.36, s * 0.05, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    if (matched && matched.id === 'berry_bun') {
+      drawIngredientGraphic(cx, cy + size * 0.03, size * 0.78, 'bun', 'raw');
+      ctx.fillStyle = '#DF4472';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy - size * 0.04, size * 0.22, size * 0.15, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    // Arrange contents cleanly inside the plate
+    const count = contents.length;
+    if (count === 1) {
+      drawIngredientGraphic(cx, cy, size * 0.78, contents[0].id, contents[0].state);
+    } else {
+      const r = size * 0.16;
+      for (let i = 0; i < count; i += 1) {
+        const ang = (Math.PI * 2 * i) / count - Math.PI / 2;
+        drawIngredientGraphic(
+          cx + Math.cos(ang) * r,
+          cy + Math.sin(ang) * r,
+          size * 0.56,
+          contents[i].id,
+          contents[i].state,
+        );
+      }
+    }
+  }
+
+  function drawItem(cx, cy, size, item) {
+    if (!item) return;
+    if (item.kind === 'plate') {
+      drawPlateGraphic(cx, cy, size, item);
+    } else {
+      drawIngredientGraphic(cx, cy, size, item.id, item.state);
+    }
+  }
+
+  function drawStationBase(x, y, s, topColor, frontColor, rimColor) {
+    const lip = Math.max(4, Math.round(s * 0.12));
+    // Drop shadow
+    ctx.fillStyle = 'rgba(55, 34, 20, 0.18)';
+    ctx.fillRect(x + 2, y + 3, s - 2, s - 1);
+    // Side front face (2.5D depth)
+    drawFillRoundRect(ctx, x + 1, y + lip, s - 2, s - lip - 1, 6, frontColor);
+    // Top face
+    drawFillRoundRect(ctx, x + 1, y + 1, s - 2, s - lip - 1, 6, topColor);
+    if (rimColor) {
+      drawStrokeRoundRect(ctx, x + 1.5, y + 1.5, s - 3, s - lip - 2, 6, rimColor, 1.5);
+    }
+  }
+
+  function drawStation(st, state, player) {
+    const s = tileSize;
+    const x = originX + st.col * s;
+    const y = originY + st.row * s;
+    const cx = x + s * 0.5;
+    const cy = y + s * 0.44;
+    const isTargeted = player?.targetStationKey === st.key && state.phase === 'playing';
+    const isWorking = player?.workingStationKey === st.key && player?.workPulse > 0.1;
+
+    switch (st.type) {
+      case 'counter': {
+        drawStationBase(x, y, s, '#D8B185', '#A57C52', '#BA9166');
+        // Wood grain lines
+        ctx.strokeStyle = 'rgba(130, 88, 48, 0.22)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(x + s * 0.16, y + s * 0.3);
+        ctx.lineTo(x + s * 0.84, y + s * 0.3);
+        ctx.moveTo(x + s * 0.22, y + s * 0.56);
+        ctx.lineTo(x + s * 0.78, y + s * 0.56);
+        ctx.stroke();
+        break;
+      }
+
+      case 'crate': {
+        const meta = INGREDIENTS[st.ingredientId];
+        drawStationBase(x, y, s, '#C6925C', '#8F6033', '#A87443');
+        // Inner dark recess
+        drawFillRoundRect(ctx, x + s * 0.13, y + s * 0.12, s * 0.74, s * 0.62, 5, '#5E3D1E');
+        drawIngredientGraphic(cx, cy - s * 0.02, s * 0.72, st.ingredientId, 'raw');
+        // Tiny label tag
+        if (meta && s >= 40) {
+          drawFillRoundRect(ctx, x + s * 0.14, y + s * 0.72, s * 0.72, s * 0.22, 4, 'rgba(46,33,27,0.82)');
+          ctx.fillStyle = '#FFF8EE';
+          ctx.font = `700 ${Math.max(8, Math.round(s * 0.16))}px "Noto Sans KR", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(meta.name, cx, y + s * 0.835);
+        }
+        break;
+      }
+
+      case 'chopping': {
+        drawStationBase(x, y, s, '#E2BE92', '#AD8355', '#C89F70');
+        // Maple chopping board
+        drawFillRoundRect(ctx, x + s * 0.14, y + s * 0.13, s * 0.72, s * 0.6, 5, '#F6E7CE');
+        drawStrokeRoundRect(ctx, x + s * 0.14, y + s * 0.13, s * 0.72, s * 0.6, 5, '#C4A173', 1.5);
+        if (!st.item) {
+          // Resting chef knife
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.rotate(-0.45);
+          drawFillRoundRect(ctx, -s * 0.26, -s * 0.05, s * 0.34, s * 0.11, 2, '#D5DCE2');
+          drawFillRoundRect(ctx, s * 0.08, -s * 0.045, s * 0.18, s * 0.09, 2, '#4A362C');
+          ctx.restore();
+        }
+        break;
+      }
+
+      case 'mixer': {
+        drawStationBase(x, y, s, '#D2D8DC', '#98A3AB', '#B7C1C8');
+        // Mixer motor base
+        ctx.beginPath();
+        ctx.arc(cx, cy + s * 0.02, s * 0.32, 0, Math.PI * 2);
+        ctx.fillStyle = '#53626C';
+        ctx.fill();
+        // Glass jar rim
+        ctx.beginPath();
+        ctx.arc(cx, cy + s * 0.02, s * 0.26, 0, Math.PI * 2);
+        ctx.fillStyle = '#EAF6FB';
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = '#9BC2D4';
+        ctx.stroke();
+        // Spinning blade
+        ctx.save();
+        ctx.translate(cx, cy + s * 0.02);
+        ctx.rotate(isWorking ? animTime * 18 : 0.4);
+        ctx.strokeStyle = '#6D7E8A';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.14, 0);
+        ctx.lineTo(s * 0.14, 0);
+        ctx.moveTo(0, -s * 0.14);
+        ctx.lineTo(0, s * 0.14);
+        ctx.stroke();
+        ctx.restore();
+        if (s >= 42) {
+          ctx.fillStyle = '#38464F';
+          ctx.font = `700 ${Math.round(s * 0.15)}px "Noto Sans KR", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText('믹서', cx, y + s * 0.87);
+        }
+        break;
+      }
+
+      case 'stove': {
+        drawStationBase(x, y, s, '#5C5452', '#383230', '#4D4543');
+        const heating = st.item && getCookResult(st.item);
+        const burning = st.item && isCookedOnStove(st.item);
+        const glowPulse = 0.72 + Math.sin(animTime * (burning ? 14 : 6)) * 0.28;
+        // Burner ring
+        ctx.beginPath();
+        ctx.arc(cx, cy, s * 0.31, 0, Math.PI * 2);
+        ctx.fillStyle = '#2B2524';
+        ctx.fill();
+        ctx.lineWidth = Math.max(2, s * 0.06);
+        ctx.strokeStyle = heating || burning
+          ? `rgba(245, ${burning ? 72 : 128}, 36, ${glowPulse})`
+          : '#6E635E';
+        ctx.stroke();
+        // Inner skillet when occupied
+        if (st.item) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, s * 0.28, 0, Math.PI * 2);
+          ctx.fillStyle = '#3A3433';
+          ctx.fill();
+        }
+        // Handle hint
+        ctx.strokeStyle = '#3A3433';
+        ctx.lineWidth = Math.max(3, s * 0.08);
+        ctx.beginPath();
+        ctx.moveTo(cx + s * 0.26, cy + s * 0.16);
+        ctx.lineTo(cx + s * 0.4, cy + s * 0.28);
+        ctx.stroke();
+        break;
+      }
+
+      case 'serving': {
+        drawStationBase(x, y, s, '#F5D57A', '#C4922B', '#E3B445');
+        // Striped bistro awning accent
+        drawFillRoundRect(ctx, x + s * 0.08, y + s * 0.1, s * 0.84, s * 0.2, 4, '#D95B38');
+        ctx.fillStyle = '#FFF8EE';
+        for (let i = 0; i < 4; i += 1) {
+          ctx.fillRect(x + s * (0.14 + i * 0.2), y + s * 0.1, s * 0.09, s * 0.2);
+        }
+        // Should the bell pulse gold?
+        const canServeNow = player?.heldItem?.kind === 'plate'
+          && !player.heldItem.dirty
+          && (() => {
+            const m = matchPlateToRecipe(player.heldItem.contents);
+            return m && state.orders.some((o) => o.recipeId === m.id);
+          })();
+        const pulse = canServeNow ? 1 + Math.sin(animTime * 10) * 0.14 : 1;
+        ctx.save();
+        ctx.translate(cx, cy + s * 0.1);
+        ctx.scale(pulse, pulse);
+        // Service bell dome
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 0.24, Math.PI, 0);
+        ctx.closePath();
+        ctx.fillStyle = canServeNow ? '#FFE066' : '#E8B838';
+        ctx.fill();
+        ctx.strokeStyle = '#996D12';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        // Bell base & button
+        drawFillRoundRect(ctx, -s * 0.28, -2, s * 0.56, s * 0.1, 3, '#6D4B16');
+        drawFillRoundRect(ctx, -s * 0.06, -s * 0.3, s * 0.12, s * 0.08, 2, '#FFF3B0');
+        ctx.restore();
+        break;
+      }
+
+      case 'return': {
+        drawStationBase(x, y, s, '#C8B8A7', '#8F7E6C', '#B0A08E');
+        drawFillRoundRect(ctx, x + s * 0.13, y + s * 0.14, s * 0.74, s * 0.58, 5, '#A99684');
+        if (st.dirtyCount > 0) {
+          const count = Math.min(st.dirtyCount, 3);
+          for (let i = 0; i < count; i += 1) {
+            drawPlateGraphic(cx, cy - i * 4, s * 0.68, { dirty: true, contents: [] });
+          }
+          drawBadge(x + s * 0.8, y + s * 0.2, st.dirtyCount, '#C83E37');
+        } else if (s >= 42) {
+          ctx.fillStyle = '#5D4F41';
+          ctx.font = `700 ${Math.round(s * 0.15)}px "Noto Sans KR", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText('반납', cx, cy + s * 0.08);
+        }
+        break;
+      }
+
+      case 'sink': {
+        drawStationBase(x, y, s, '#BFD4DF', '#7C9CAD', '#A4C0CE');
+        // Stainless basin
+        drawFillRoundRect(ctx, x + s * 0.14, y + s * 0.16, s * 0.72, s * 0.56, 7, '#75B4CE');
+        drawStrokeRoundRect(ctx, x + s * 0.14, y + s * 0.16, s * 0.72, s * 0.56, 7, '#E6F4FA', 2);
+        // Faucet
+        drawFillRoundRect(ctx, cx - s * 0.06, y + s * 0.04, s * 0.12, s * 0.2, 3, '#DCE6EC');
+        if (st.dirtyCount > 0) {
+          drawPlateGraphic(cx, cy + s * 0.05, s * 0.62, { dirty: true, contents: [] });
+          if (isWorking) {
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+            ctx.beginPath();
+            ctx.arc(cx - s * 0.12, cy - s * 0.04, s * 0.09, 0, Math.PI * 2);
+            ctx.arc(cx + s * 0.14, cy + s * 0.04, s * 0.07, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          drawBadge(x + s * 0.8, y + s * 0.2, st.dirtyCount, '#2A87C4');
+        } else if (s >= 42) {
+          ctx.fillStyle = '#E8F7FC';
+          ctx.font = `700 ${Math.round(s * 0.14)}px "Noto Sans KR", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText('싱크대', cx, cy + s * 0.09);
+        }
+        break;
+      }
+
+      case 'plates': {
+        drawStationBase(x, y, s, '#D8B185', '#A57C52', '#BA9166');
+        if (st.plateCount > 0) {
+          const stack = Math.min(st.plateCount, 4);
+          for (let i = 0; i < stack; i += 1) {
+            drawPlateGraphic(cx, cy + 4 - i * 4, s * 0.72, { dirty: false, contents: [] });
+          }
+          drawBadge(x + s * 0.8, y + s * 0.2, st.plateCount, '#3B9A62');
+        } else {
+          ctx.strokeStyle = 'rgba(130, 88, 48, 0.45)';
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.arc(cx, cy, s * 0.26, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        break;
+      }
+
+      case 'trash': {
+        drawStationBase(x, y, s, '#5B595B', '#3A383A', '#4B494B');
+        drawFillRoundRect(ctx, x + s * 0.18, y + s * 0.14, s * 0.64, s * 0.58, 8, '#2C2A2C');
+        // Lid bar accent
+        drawFillRoundRect(ctx, x + s * 0.34, y + s * 0.38, s * 0.32, s * 0.1, 3, '#C84E43');
+        if (s >= 42) {
+          ctx.fillStyle = '#DED9D5';
+          ctx.font = `700 ${Math.round(s * 0.14)}px "Noto Sans KR", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText('버리기', cx, y + s * 0.87);
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+
+    // Draw item resting on station (counter, chopping, mixer, stove)
+    if (st.item) {
+      let iy = cy;
+      if (isWorking && st.type === 'chopping') {
+        iy += Math.sin(animTime * 28) * 2.5;
+      }
+      drawItem(cx, iy, s * 0.82, st.item);
+
+      // Animated chopping knife when actively cutting
+      if (isWorking && st.type === 'chopping') {
+        const lift = Math.abs(Math.sin(animTime * 24)) * s * 0.16;
+        ctx.save();
+        ctx.translate(cx + s * 0.08, cy - s * 0.08 - lift);
+        ctx.rotate(-0.35);
+        drawFillRoundRect(ctx, -s * 0.26, -s * 0.05, s * 0.34, s * 0.11, 2, '#E6EDF2');
+        drawFillRoundRect(ctx, s * 0.08, -s * 0.04, s * 0.16, s * 0.08, 2, '#3E2B22');
+        ctx.restore();
+      }
+    }
+
+    // Progress bars
+    if (st.type === 'chopping' && st.progress > 0) {
+      drawProgressBar(x + s * 0.12, y - 6, s * 0.76, 8, st.progress, '#4CA95F');
+    } else if (st.type === 'mixer' && st.progress > 0) {
+      drawProgressBar(x + s * 0.12, y - 6, s * 0.76, 8, st.progress, '#DE4B74');
+    } else if (st.type === 'sink' && st.washProgress > 0) {
+      drawProgressBar(x + s * 0.12, y - 6, s * 0.76, 8, st.washProgress, '#3A97D4');
+    } else if (st.type === 'stove' && st.item) {
+      if (getCookResult(st.item)) {
+        drawProgressBar(x + s * 0.1, y - 7, s * 0.8, 9, st.cookProgress, st.cookProgress > 0.72 ? '#F2A93B' : '#58BC68');
+      } else if (isCookedOnStove(st.item)) {
+        const urgent = st.burnProgress > 0.55;
+        const barCol = urgent ? (Math.sin(animTime * 18) > 0 ? '#E63B32' : '#FF9642') : '#F2A93B';
+        drawProgressBar(x + s * 0.1, y - 7, s * 0.8, 9, st.burnProgress, barCol);
+        if (urgent) {
+          drawBadge(cx, y - 19, '!', '#C83E37', '#FFFFFF');
+        }
+      }
+    }
+
+    // Target selection corner reticle
+    if (isTargeted) {
+      const pad = 2;
+      const len = Math.max(8, s * 0.22);
+      ctx.strokeStyle = '#FFD152';
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      // Top-left
+      ctx.moveTo(x + pad, y + pad + len);
+      ctx.lineTo(x + pad, y + pad);
+      ctx.lineTo(x + pad + len, y + pad);
+      // Top-right
+      ctx.moveTo(x + s - pad - len, y + pad);
+      ctx.lineTo(x + s - pad, y + pad);
+      ctx.lineTo(x + s - pad, y + pad + len);
+      // Bottom-left
+      ctx.moveTo(x + pad, y + s - pad - len);
+      ctx.lineTo(x + pad, y + s - pad);
+      ctx.lineTo(x + pad + len, y + s - pad);
+      // Bottom-right
+      ctx.moveTo(x + s - pad - len, y + s - pad);
+      ctx.lineTo(x + s - pad, y + s - pad);
+      ctx.lineTo(x + s - pad, y + s - pad - len);
+      ctx.stroke();
+    }
+  }
+
+  function drawWallTile(col, row) {
+    const s = tileSize;
+    const x = originX + col * s;
+    const y = originY + row * s;
+    drawFillRoundRect(ctx, x, y, s + 0.5, s + 0.5, 4, '#6E503B');
+    drawFillRoundRect(ctx, x + 2, y + 2, s - 4, s - Math.max(8, s * 0.18), 4, '#8A674D');
+  }
+
+  function drawPlayer(player) {
+    const s = tileSize;
+    const px = originX + player.x * s;
+    const py = originY + player.y * s;
+    const bob = player.moving ? Math.abs(Math.sin(player.walkPhase)) * s * 0.08 : Math.sin(animTime * 2.5) * 1.2;
+    const ang = Math.atan2(player.facingY, player.facingX);
+
+    // Ground shadow
+    ctx.beginPath();
+    ctx.ellipse(px, py + s * 0.22, s * 0.3, s * 0.14, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(46, 33, 27, 0.24)';
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(px, py - bob);
+
+    // Subtle facing arrow ring beneath body
+    ctx.save();
+    ctx.rotate(ang);
+    ctx.fillStyle = 'rgba(255, 209, 82, 0.9)';
+    ctx.beginPath();
+    ctx.moveTo(s * 0.42, 0);
+    ctx.lineTo(s * 0.27, -s * 0.12);
+    ctx.lineTo(s * 0.27, s * 0.12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Chef shoulders / apron torso
+    ctx.beginPath();
+    ctx.arc(0, s * 0.02, s * 0.29, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = player.color || '#D95B38';
+    ctx.stroke();
+
+    // Warm neckerchief accent
+    ctx.beginPath();
+    ctx.arc(0, s * 0.02, s * 0.23, 0, Math.PI * 2);
+    ctx.fillStyle = player.color || '#D95B38';
+    ctx.fill();
+
+    // Head
+    ctx.beginPath();
+    ctx.arc(0, -s * 0.02, s * 0.19, 0, Math.PI * 2);
+    ctx.fillStyle = '#F6CBA5';
+    ctx.fill();
+
+    // Eyes looking in facing direction
+    const ex = Math.cos(ang) * s * 0.08;
+    const ey = Math.sin(ang) * s * 0.08;
+    const perpX = -Math.sin(ang) * s * 0.065;
+    const perpY = Math.cos(ang) * s * 0.065;
+    ctx.fillStyle = '#2E211B';
+    ctx.beginPath();
+    ctx.arc(ex + perpX, ey + perpY - s * 0.02, Math.max(1.8, s * 0.032), 0, Math.PI * 2);
+    ctx.arc(ex - perpX, ey - perpY - s * 0.02, Math.max(1.8, s * 0.032), 0, Math.PI * 2);
+    ctx.fill();
+
+    // White pleated chef hat (toque)
+    const hx = -Math.cos(ang) * s * 0.04;
+    const hy = -s * 0.18;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#DDD2C5';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(hx - s * 0.11, hy, s * 0.13, 0, Math.PI * 2);
+    ctx.arc(hx + s * 0.11, hy, s * 0.13, 0, Math.PI * 2);
+    ctx.arc(hx, hy - s * 0.06, s * 0.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+
+    // Held item floating cleanly in front of chef
+    if (player.heldItem) {
+      const ix = px + Math.cos(ang) * s * 0.42;
+      const iy = py - bob + Math.sin(ang) * s * 0.34 - s * 0.06;
+      drawItem(ix, iy, s * 0.66, player.heldItem);
+    }
+  }
+
+  function updateEffects(state, dt) {
+    // Ambient steam/smoke rising from active stoves
+    steamTimer -= dt;
+    if (steamTimer <= 0 && state.phase === 'playing') {
+      steamTimer = 0.22;
+      for (const st of Object.values(state.stations)) {
+        if (st.type !== 'stove' || !st.item) continue;
+        const burning = isCookedOnStove(st.item) && st.burnProgress > 0.35;
+        const burnt = st.item.state === 'burnt';
+        if (getCookResult(st.item) || burning || burnt) {
+          spawnParticle(
+            st.col + 0.5 + (Math.random() - 0.5) * 0.25,
+            st.row + 0.3,
+            (Math.random() - 0.5) * 0.25,
+            -0.65 - Math.random() * 0.4,
+            burnt ? 0.11 : burning ? 0.095 : 0.075,
+            burnt ? '#3E3632' : burning ? '#75665F' : 'rgba(255,255,255,0.85)',
+            0.55,
+            -0.25,
+          );
+        }
+      }
+    }
+
+    for (let i = particles.length - 1; i >= 0; i -= 1) {
+      const p = particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        particles.splice(i, 1);
+        continue;
+      }
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+    }
+
+    for (let i = popups.length - 1; i >= 0; i -= 1) {
+      const pop = popups[i];
+      pop.life -= dt;
+      if (pop.life <= 0) {
+        popups.splice(i, 1);
+        continue;
+      }
+      pop.y -= dt * 0.68;
+    }
+  }
+
+  function drawEffects() {
+    for (const p of particles) {
+      const alpha = Math.max(0, p.life / p.maxLife);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(originX + p.x * tileSize, originY + p.y * tileSize, p.size * tileSize, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const fontSize = Math.max(13, Math.round(tileSize * 0.26));
+    ctx.font = `700 ${fontSize}px "Jua", "Noto Sans KR", sans-serif`;
+    for (const pop of popups) {
+      const alpha = Math.min(1, (pop.life / pop.maxLife) * 1.4);
+      const px = originX + pop.x * tileSize;
+      const py = originY + pop.y * tileSize;
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#FFF9F0';
+      ctx.strokeText(pop.text, px, py);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, px, py);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function render(state, dt = 0.016) {
+    animTime += dt;
+    updateEffects(state, dt);
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // 1. Cached static floor & backdrop
+    ctx.drawImage(bgCanvas, 0, 0, viewW, viewH);
+
+    // 2. Walls
+    for (let row = 0; row < state.height; row += 1) {
+      for (let col = 0; col < state.width; col += 1) {
+        if (state.grid[row][col].type === 'wall') {
+          drawWallTile(col, row);
+        }
+      }
+    }
+
+    // 3. Stations in row order for clean 2.5D overlap
+    const primaryPlayer = state.players.p1 || Object.values(state.players)[0];
+    const stationList = Object.values(state.stations).sort((a, b) => a.row - b.row || a.col - b.col);
+    for (const st of stationList) {
+      drawStation(st, state, primaryPlayer);
+    }
+
+    // 4. Chefs sorted by vertical position
+    const players = Object.values(state.players).sort((a, b) => a.y - b.y);
+    for (const pl of players) {
+      drawPlayer(pl);
+    }
+
+    // 5. Particles & floating popups
+    drawEffects();
+
+    // 6. Subtle warm rush-time edge vignette
+    if (state.isRushTime && state.phase === 'playing') {
+      const pulse = 0.22 + Math.sin(animTime * 6) * 0.09;
+      ctx.strokeStyle = `rgba(217, 72, 43, ${pulse})`;
+      ctx.lineWidth = 14;
+      ctx.strokeRect(7, 7, viewW - 14, viewH - 14);
+    }
+  }
+
+  function destroy() {
+    particles.length = 0;
+    popups.length = 0;
+  }
+
+  resize();
+
+  return {
+    resize,
+    pushEffect,
+    render,
+    destroy,
+  };
+}

@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="description" content="갤럭시 탭 S6 Lite와 PC에서 즐기는 쿠킹 퀴즈 스튜디오 — 오버쿡드 스타일 웹 요리 게임 1단계" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#E9D9C5" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23D95B38'/%3E%3Ccircle cx='32' cy='38' r='16' fill='%23FFF8EE'/%3E%3Ccircle cx='22' cy='26' r='9' fill='%23FFF8EE'/%3E%3Ccircle cx='42' cy='26' r='9' fill='%23FFF8EE'/%3E%3Ccircle cx='32' cy='20' r='11' fill='%23FFF8EE'/%3E%3C/svg%3E" />
+  <title>쿠킹 퀴즈 스튜디오 — Cooking Quiz Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Jua&family=Noto+Sans+KR:wght@500;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body data-input-mode="keyboard" data-phase="title">
+  <main id="app">
+    <canvas id="game-canvas" aria-label="쿠킹 퀴즈 스튜디오 주방 화면"></canvas>
+
+    <!-- Portrait rotation hint for tablets -->
+    <div id="rotate-hint" role="status" aria-live="polite">
+      가로 화면으로 돌리면 더 넓고 쾌적하게 요리할 수 있어요!
+    </div>
+
+    <!-- In-game HUD -->
+    <div id="hud" aria-hidden="true">
+      <header id="hud-top">
+        <!-- Top-left: Order cards (max 3) & Combo -->
+        <section id="orders-area" aria-label="주문 목록">
+          <div id="orders-container"></div>
+          <div id="combo-badge" class="hidden" aria-live="polite"></div>
+        </section>
+
+        <!-- Top-center: Timer, Rush indicator, Score -->
+        <section id="status-pill" aria-label="시간 및 점수">
+          <div class="stat-block timer-block">
+            <span class="stat-label">남은 시간</span>
+            <strong id="hud-timer">03:00</strong>
+          </div>
+          <div class="stat-divider"></div>
+          <div class="stat-block score-block">
+            <span class="stat-label">점수</span>
+            <strong id="hud-score">0</strong>
+          </div>
+          <span id="rush-pill" class="hidden">러시 ×1.5</span>
+        </section>
+
+        <!-- Top-right: Strictly separated utility controls -->
+        <nav id="top-utility-controls" aria-label="상단 메뉴">
+          <button id="btn-settings" type="button" class="utility-btn">
+            <span class="utility-icon" aria-hidden="true">⚙</span>
+            <span>설정</span>
+          </button>
+          <button id="btn-exit" type="button" class="utility-btn utility-btn-exit">
+            <span class="utility-icon" aria-hidden="true">↩</span>
+            <span>나가기</span>
+          </button>
+        </nav>
+      </header>
+
+      <!-- Rush time dramatic banner -->
+      <div id="rush-banner" class="hidden" role="alert">
+        <strong>러시타임!</strong>
+        <span>마지막 45초 · 서빙 점수 1.5배</span>
+      </div>
+
+      <!-- Bottom-center held item & feedback toast -->
+      <div id="bottom-info">
+        <div id="toast-banner" class="hidden" role="status" aria-live="polite"></div>
+        <div id="held-status">
+          <span class="held-label">들고 있는 것</span>
+          <strong id="held-text">빈 손</strong>
+        </div>
+        <div id="keyboard-hints">
+          <span><kbd>WASD</kbd> 이동</span>
+          <span><kbd>E</kbd> / <kbd>Space</kbd> 사용하기(연타·꾹)</span>
+          <span><kbd>Q</kbd> 주문 받기</span>
+        </div>
+      </div>
+
+      <!-- Tablet touch & S-Pen controls (auto-shown when touch/pen detected) -->
+      <div id="touch-controls">
+        <div id="joystick-zone" aria-label="이동 조이스틱 영역">
+          <div id="joystick-guide">터치·드래그로 이동</div>
+          <div id="joystick-base">
+            <div id="joystick-knob"></div>
+          </div>
+        </div>
+
+        <!-- Bottom-right: Strictly 2 spaced buttons -->
+        <div id="action-cluster" aria-label="조작 버튼">
+          <button id="btn-order" type="button" class="action-btn action-btn-order">
+            <span id="btn-order-count" class="order-count-badge">2/3</span>
+            <span class="action-title">주문 받기</span>
+            <span class="action-sub">퀴즈 +50</span>
+          </button>
+          <button id="btn-use" type="button" class="action-btn action-btn-use">
+            <span class="action-title">사용하기</span>
+            <span id="btn-use-sub" class="action-sub">도마·믹서·서빙</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Title Screen -->
+    <section id="title-screen" class="overlay-screen" role="dialog" aria-labelledby="title-heading">
+      <div class="title-card">
+        <div class="brand-tag">STEP 1 · 태블릿 &amp; PC 웹 에디션</div>
+        <h1 id="title-heading">쿠킹 퀴즈 스튜디오</h1>
+        <p class="title-desc">
+          재료를 손질하고, 화덕과 믹서로 요리해 서빙하세요.<br />
+          <strong>주문 받기</strong> 퀴즈를 맞히면 보너스 주문이 열립니다!
+        </p>
+
+        <div class="loop-strip" aria-label="요리 진행 순서">
+          <div class="loop-step">
+            <span class="loop-emoji" aria-hidden="true">🥬</span>
+            <span>재료 · 도마</span>
+          </div>
+          <span class="loop-arrow" aria-hidden="true">→</span>
+          <div class="loop-step">
+            <span class="loop-emoji" aria-hidden="true">🔥</span>
+            <span>화덕 · 믹서</span>
+          </div>
+          <span class="loop-arrow" aria-hidden="true">→</span>
+          <div class="loop-step">
+            <span class="loop-emoji" aria-hidden="true">🔔</span>
+            <span>접시 · 서빙</span>
+          </div>
+          <span class="loop-arrow" aria-hidden="true">→</span>
+          <div class="loop-step">
+            <span class="loop-emoji" aria-hidden="true">🧼</span>
+            <span>반납 · 설거지</span>
+          </div>
+        </div>
+
+        <div class="title-actions">
+          <button id="btn-start" type="button" class="primary-btn">영업 시작</button>
+          <button id="btn-how-to" type="button" class="secondary-btn">레시피 &amp; 설정</button>
+        </div>
+
+        <div class="title-meta">
+          <span>최고 점수 <strong id="title-highscore">0</strong>점</span>
+          <span class="meta-dot">·</span>
+          <span>제한시간 3분 (마지막 45초 러시타임)</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quiz Modal -->
+    <section id="quiz-modal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="quiz-question">
+      <div class="modal-card quiz-card">
+        <div class="quiz-header">
+          <span id="quiz-category" class="chip">조리과학</span>
+          <span class="chip chip-pause">조리 일시정지</span>
+          <span class="chip chip-bonus">정답 +50점 · +12초</span>
+        </div>
+        <h2 id="quiz-question" class="quiz-question">퀴즈를 불러오는 중...</h2>
+        <div id="quiz-choices" class="quiz-choices">
+          <button id="quiz-choice-0" type="button" class="quiz-choice" data-index="0"></button>
+          <button id="quiz-choice-1" type="button" class="quiz-choice" data-index="1"></button>
+          <button id="quiz-choice-2" type="button" class="quiz-choice" data-index="2"></button>
+          <button id="quiz-choice-3" type="button" class="quiz-choice" data-index="3"></button>
+        </div>
+        <div id="quiz-feedback" class="quiz-feedback hidden" aria-live="polite">
+          <strong id="quiz-result-title"></strong>
+          <p id="quiz-explanation"></p>
+          <p id="quiz-spawned-note" class="quiz-spawned"></p>
+          <button id="btn-quiz-continue" type="button" class="primary-btn">주방으로 돌아가기</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Settings & Recipe Guide Modal -->
+    <section id="settings-modal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="modal-card settings-card">
+        <div class="modal-header">
+          <h2 id="settings-title">설정 &amp; 레시피 가이드</h2>
+          <button id="btn-settings-close" type="button" class="primary-btn compact-btn">닫기</button>
+        </div>
+
+        <div class="settings-controls">
+          <div class="setting-row">
+            <div>
+              <strong>효과음</strong>
+              <span class="setting-desc">도마, 서빙 벨, 타이머 효과음</span>
+            </div>
+            <button id="toggle-sound" type="button" class="toggle-btn" aria-pressed="true">켜짐</button>
+          </div>
+          <div class="setting-row">
+            <div>
+              <strong>터치 조작 표시</strong>
+              <span class="setting-desc">터치·S펜 감지 시 자동 켜짐</span>
+            </div>
+            <div class="segmented" role="group" aria-label="터치 조작 모드">
+              <button id="touch-mode-auto" type="button" class="seg-btn" data-mode="auto">자동</button>
+              <button id="touch-mode-always" type="button" class="seg-btn" data-mode="always">항상</button>
+              <button id="touch-mode-hidden" type="button" class="seg-btn" data-mode="hidden">숨김</button>
+            </div>
+          </div>
+        </div>
+
+        <h3 class="section-subtitle">메뉴 레시피 (6종)</h3>
+        <div id="recipe-guide-grid" class="recipe-guide-grid"></div>
+      </div>
+    </section>
+
+    <!-- Exit Confirmation Modal -->
+    <section id="exit-modal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="exit-title">
+      <div class="modal-card confirm-card">
+        <h2 id="exit-title">처음 화면으로 나갈까요?</h2>
+        <p class="confirm-desc">진행 중인 주문과 현재 점수는 저장되지 않습니다.</p>
+        <div class="confirm-actions">
+          <button id="btn-exit-cancel" type="button" class="secondary-btn">계속 요리하기</button>
+          <button id="btn-exit-confirm" type="button" class="danger-btn">나가기</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Game Over Modal -->
+    <section id="gameover-modal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="gameover-title">
+      <div class="modal-card gameover-card">
+        <div class="brand-tag">영업 종료</div>
+        <h2 id="gameover-title">오늘의 주방 결과</h2>
+        <div id="gameover-stars" class="stars-row" aria-label="평가 별점"></div>
+        <div class="final-score-box">
+          <span>최종 점수</span>
+          <strong id="final-score">0</strong>
+          <small id="final-highscore">최고 기록 0점</small>
+        </div>
+        <div class="summary-grid">
+          <div class="summary-item">
+            <span>서빙 완료</span>
+            <strong id="stat-served">0</strong>
+          </div>
+          <div class="summary-item">
+            <span>최대 콤보</span>
+            <strong id="stat-combo">0</strong>
+          </div>
+          <div class="summary-item">
+            <span>퀴즈 정답</span>
+            <strong id="stat-quiz">0/0</strong>
+          </div>
+          <div class="summary-item">
+            <span>설거지 완료</span>
+            <strong id="stat-washed">0</strong>
+          </div>
+        </div>
+        <div class="confirm-actions">
+          <button id="btn-to-title" type="button" class="secondary-btn">처음 화면</button>
+          <button id="btn-restart" type="button" class="primary-btn">다시 도전</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./game.js"></script>
+</body>
+</html>
