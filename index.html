@@ -196,6 +196,7 @@
         <div class="title-actions">
           <button id="btn-start" type="button" class="primary-btn">1인 영업 시작</button>
           <button id="btn-open-classroom" type="button" class="coop-btn">학급방 (모둠 협동)</button>
+          <button id="btn-open-ranking" type="button" class="gold-btn">🏆 팀 랭킹</button>
           <button id="btn-how-to" type="button" class="secondary-btn">설정 &amp; 레시피</button>
         </div>
 
@@ -551,6 +552,21 @@
             <strong id="stat-washed">0</strong>
           </div>
         </div>
+        <div id="gameover-ranking-box" class="gameover-ranking-box">
+          <div class="gameover-rank-head">
+            <strong>🏆 팀 랭킹 등록</strong>
+            <small id="gameover-rank-unit">명예의 전당에 기록을 남겨 보세요</small>
+          </div>
+          <div class="gameover-rank-inputs">
+            <input id="gameover-rank-team" type="text" maxlength="20" placeholder="팀명 (예: 5-2반 1모둠 불꽃셰프)" aria-label="팀명 (필수, 최대 20자)" autocomplete="off" />
+            <input id="gameover-rank-members" type="text" maxlength="40" placeholder="팀원 이름 (선택, 쉼표로 구분)" aria-label="팀원 이름 (선택, 최대 40자)" autocomplete="off" />
+          </div>
+          <div class="gameover-rank-actions">
+            <button id="btn-gameover-rank-submit" type="button" class="gold-btn">🏆 팀 랭킹 등록</button>
+            <button id="btn-gameover-view-ranking" type="button" class="secondary-btn">명예의 전당 보기</button>
+          </div>
+          <div id="gameover-rank-status" class="rank-inline-status tone-muted" role="status" aria-live="polite"></div>
+        </div>
         <div class="confirm-actions">
           <button id="btn-to-title" type="button" class="secondary-btn">처음 화면</button>
           <button id="btn-restart" type="button" class="primary-btn">다시 도전</button>
@@ -727,11 +743,21 @@
             <button id="btn-mon-csv" type="button" class="coop-btn compact-btn">학생별 결과 CSV 다운로드</button>
             <button id="btn-mon-end" type="button" class="danger-btn compact-btn">조기 종료</button>
             <button id="btn-mon-restart" type="button" class="primary-btn compact-btn hidden">다시 시작</button>
+            <button id="btn-mon-ranking" type="button" class="gold-btn compact-btn">🏆 팀 랭킹</button>
             <button id="btn-mon-leave" type="button" class="secondary-btn compact-btn">방 나가기</button>
           </div>
         </header>
 
         <div id="mon-groups-grid" class="mon-groups-grid"></div>
+
+        <section id="mon-ranking-section" class="mon-ranking-section hidden" aria-label="모둠 팀 랭킹 등록">
+          <div class="mon-rank-head">
+            <h3>🏆 팀 랭킹 등록</h3>
+            <button id="btn-mon-rank-all" type="button" class="gold-btn mon-rank-btn">전체 모둠 일괄 랭킹 등록</button>
+          </div>
+          <div id="mon-rank-status" class="rank-inline-status tone-muted" role="status" aria-live="polite">팀명·팀원을 확인한 뒤 등록해 주세요.</div>
+          <div id="mon-rank-list" class="mon-rank-list"></div>
+        </section>
 
         <h3 class="section-subtitle">학생별 정답률 · 참여도</h3>
         <div class="mon-table-wrap">
@@ -820,6 +846,7 @@
           <button id="btn-admin-import-json" type="button" class="accent-btn admin-tool-btn">새 단원 JSON 불러오기</button>
           <input id="admin-json-file" type="file" accept=".json,application/json" class="hidden" />
           <button id="btn-admin-open-studio" type="button" class="secondary-btn admin-tool-btn">문제 스튜디오 편집기 열기</button>
+          <button id="btn-admin-open-ranking" type="button" class="gold-btn admin-tool-btn">🏆 팀 랭킹 관리(삭제·초기화)</button>
         </div>
 
         <div class="admin-pin-box">
@@ -840,6 +867,39 @@
           </div>
           <button id="btn-admin-confirm" type="button" class="primary-btn admin-confirm-btn">선택한 단원 확정 및 저장</button>
         </footer>
+      </div>
+    </section>
+
+    <!-- Team Ranking Hall of Fame Modal -->
+    <section id="rankingModal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="ranking-title">
+      <div class="modal-card ranking-card">
+        <header class="modal-header">
+          <div class="ranking-head-left">
+            <h2 id="ranking-title">🏆 명예의 전당</h2>
+            <span id="ranking-source-chip" class="chip">불러오는 중</span>
+          </div>
+          <div class="ranking-head-actions">
+            <button id="btn-ranking-admin" type="button" class="admin-trigger-btn">🔒 관리자</button>
+            <button id="btn-ranking-refresh" type="button" class="secondary-btn rank-head-btn">새로고침</button>
+            <button id="btn-ranking-close" type="button" class="primary-btn rank-head-btn">닫기</button>
+          </div>
+        </header>
+        <div id="ranking-filter-tabs" class="rank-filter-tabs" role="tablist" aria-label="단원별 랭킹 필터">
+          <button type="button" class="rank-filter-btn active" data-filter="all" role="tab" aria-selected="true">전체</button>
+          <button type="button" class="rank-filter-btn" data-filter="unit1" role="tab" aria-selected="false">1단원</button>
+          <button type="button" class="rank-filter-btn" data-filter="unit2" role="tab" aria-selected="false">2단원</button>
+          <button type="button" class="rank-filter-btn" data-filter="unit3" role="tab" aria-selected="false">3단원</button>
+          <button type="button" class="rank-filter-btn" data-filter="mixed" role="tab" aria-selected="false">혼합</button>
+        </div>
+        <div id="ranking-admin-bar" class="rank-admin-bar hidden">
+          <strong>🔓 관리자 모드 — 기록 삭제 및 초기화 가능</strong>
+          <div class="rank-admin-actions">
+            <button id="btn-ranking-clear-all" type="button" class="danger-btn rank-head-btn">전체 랭킹 초기화</button>
+            <button id="btn-ranking-lock" type="button" class="secondary-btn rank-head-btn">잠금</button>
+          </div>
+        </div>
+        <div id="ranking-list" class="rank-list" aria-live="polite"></div>
+        <footer id="ranking-status" class="rank-status tone-muted" role="status" aria-live="polite">상위 30팀까지 표시됩니다.</footer>
       </div>
     </section>
   </main>

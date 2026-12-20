@@ -1,5 +1,23 @@
 # DEVLOG — Cooking Quiz Studio (쿠킹 퀴즈 스튜디오)
 
+## v4.2.0 업데이트 — 팀별 랭킹 등록 & 명예의 전당 (`main`)
+
+- **목표**: 게임 종료 화면(`#gameover-modal`) 및 학급방 교사 모니터 종료 화면에서 팀 랭킹을 등록하고, 단원별 필터·메달 배지·관리자 PIN 잠금 관리 기능을 갖춘 명예의 전당(`#rankingModal`) 추가
+- **추가/변경 파일**:
+  - `ranking.js` (신규): Firebase Realtime Database `rankings/{entryId}` 저장·조회(미로그인 시 익명 로그인 자동 수행) 및 미설정·오프라인·타임아웃 시 `localStorage`(`cqs_rankings_v1`) 자동 폴백, 단원별 필터(`전체`/`1단원`/`2단원`/`3단원`/`혼합`), 총점 내림차순 → 퀴즈 정답률 → 완성 요리 수 순 정렬 및 상위 30팀 표시, 1~3위 금·은·동 메달 배지(`🥇🥈🥉`), `admin.js` PIN 인증 해제 상태에서만 개별 삭제·전체 초기화 버튼 노출.
+  - `index.html`, `style.css`: 타이틀 화면 `🏆 팀 랭킹` 버튼, `#gameover-modal` 랭킹 등록 영역(팀명 필수 20자·팀원 선택 40자·중복 등록 잠금), `#teacherMonitorOverlay` 종료 시 개별/일괄 등록 영역(`#mon-ranking-section`, 5열 한 줄 배치), `#adminPanelModal` 랭킹 관리 바로가기, `#rankingModal` UI 추가. 갤럭시 탭 S6 Lite(`1000×600`) 기준 모든 터치 요소 최소 높이 `48px` 이상 확보 및 `.gameover-card` 4열 요약 그리드·무스크롤 레이아웃 최적화(좁은 화면 2열 반응형).
+  - `game.js`: `#gameover-modal` 랭킹 등록·자동 채움(학급방 모둠명/모둠원)·중복 방지(`soloRoundSeq`, `submittedGameOverKeys`), `#rankingModal` 모달 가드 및 `Escape` 닫기 연동.
+  - `classroom.js`: 교사 모니터 라운드 종료 시 모둠별 등록 및 `전체 모둠 일괄 랭킹 등록` 구현, 재시작 시 안내 문구 초기화, 퇴장(`leaveActiveRoom`) 시 리스너 선제 해제로 모니터 오버레이 재표시 방지.
+  - `admin.js`: `isUnlocked()`, `lock()` 및 PIN 인증 콜백 지원으로 `#rankingModal` 삭제/초기화 권한 연동(모달 닫기 시 자동 재잠금).
+  - `FIREBASE_SETUP.md`, `version.json` (`4.2.0`): `rankings` 노드 보안 규칙 예시(`.read`/`.write`, `.indexOn: ["unitKey", "score"]`, `$entryId` `.validate`) 반영.
+- **검증 결과**:
+  - `node --check`: JS 모듈 12개 구문 검사 통과(`SYNTAX_OK`).
+  - `rank_test.mjs`: 단위 테스트 26/26 통과(단원 매핑, 입력 제한/정제, 동점 정렬, 상위 30 제한, 필터, 메모리 백엔드 자동 로그인/병합/삭제/초기화, 오프라인 폴백, `quiz.js`/`store.js` 회귀).
+  - `dom_test.mjs`: jsdom 통합 테스트 전 항목 통과(`ERRORS: none` — 데모 학급방 일괄 등록·중복 방지·드래프트 유지·PIN 해제/재잠금·퇴장 초기화·솔로 종료 등록·XSS 이스케이프·새 라운드 잠금 해제).
+  - 헤드리스 Chrome(`1000×600`, `verify_chrome.py`): `FAILED_CHECKS: 0`, `PAGE_ERRORS: 0`, 모든 버튼/입력 높이 `>= 48.0px`, `.mon-rank-row` 한 줄(`62.0px`), `.gameover-card` 무스크롤(`scrollHeight=531, clientHeight=531`), 스크린샷 육안 확인 완료. (콘솔 HTTP 400 1건은 Firebase 콘솔에서 익명 로그인 활성화 전 오프라인 폴백 테스트 중 발생한 응답으로, 앱 오류 없이 로컬 폴백으로 정상 저장됨.)
+
+---
+
 ## v4.1.0 업데이트 — 5학년 2학기 사회 단원별 퀴즈 & 교사 관리자 PIN 잠금 (`main`)
 
 - **목표**: 첨부된 2022 개정 초등 5학년 2학기 사회 1~3단원 문제를 `data/quizzes/` JSON으로 분리 연동하고, 교사만 4자리 PIN으로 단원을 선택·확정·잠금할 수 있는 관리자 패널 추가 (기존 요리·상식 퀴즈도 선택 옵션으로 유지)

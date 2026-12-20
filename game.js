@@ -30,6 +30,7 @@ import { createRenderer2D } from './render2d.js';
 import { createRenderer3D } from './render3d.js';
 import { createQuizStudio } from './studio.js';
 import { createAdminController } from './admin.js';
+import { rankingService, createRankingModalController, resolveRankingUnit } from './ranking.js';
 import {
   createClassroomController,
   extractRoomCodeFromLocation,
@@ -84,6 +85,7 @@ const titleActiveSetName = document.getElementById('title-active-set-name');
 const btnStart = document.getElementById('btn-start');
 const btnOpenClassroom = document.getElementById('btn-open-classroom');
 const btnAdminTitle = document.getElementById('btn-admin-title');
+const btnOpenRanking = document.getElementById('btn-open-ranking');
 const btnHowTo = document.getElementById('btn-how-to');
 
 // #questionOverlay references
@@ -164,6 +166,12 @@ const statQuiz = document.getElementById('stat-quiz');
 const statWashed = document.getElementById('stat-washed');
 const btnRestart = document.getElementById('btn-restart');
 const btnToTitle = document.getElementById('btn-to-title');
+const gameoverRankTeam = document.getElementById('gameover-rank-team');
+const gameoverRankMembers = document.getElementById('gameover-rank-members');
+const gameoverRankUnit = document.getElementById('gameover-rank-unit');
+const btnGameoverRankSubmit = document.getElementById('btn-gameover-rank-submit');
+const btnGameoverViewRanking = document.getElementById('btn-gameover-view-ranking');
+const gameoverRankStatus = document.getElementById('gameover-rank-status');
 
 // Runtime UI state
 let autoTouchDetected = false;
@@ -215,6 +223,11 @@ function showNotice(text, tone = 'info') {
 }
 
 let admin = null;
+let rankingModal = null;
+
+function isRankingOpen() {
+  return Boolean(rankingModal?.isOpen?.());
+}
 
 // Question Studio instance (launched from Admin Panel)
 const studio = createQuizStudio({
@@ -231,7 +244,7 @@ const studio = createQuizStudio({
     admin?.refresh();
   },
   onClose() {
-    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen() && !admin?.isOpen()) {
+    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen() && !admin?.isOpen() && !isRankingOpen()) {
       store.dispatch({ type: 'RESUME_GAME' });
     }
   },
@@ -251,8 +264,12 @@ admin = createAdminController({
     resetAllInputs();
     studio.open();
   },
+  onOpenRanking() {
+    resetAllInputs();
+    rankingModal?.open('all');
+  },
   onClose() {
-    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen() && !studio.isOpen()) {
+    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen() && !studio.isOpen() && !isRankingOpen()) {
       store.dispatch({ type: 'RESUME_GAME' });
     }
   },
@@ -269,6 +286,24 @@ const classroom = createClassroomController({
   },
   getCurrentSettings() {
     return store.getState().settings;
+  },
+  showNotice,
+  rankingService,
+  onOpenRanking() {
+    rankingModal?.open('all');
+  },
+});
+
+// Team Ranking Hall of Fame modal (delete / clear-all only while Admin PIN unlocked)
+rankingModal = createRankingModalController({
+  service: rankingService,
+  isAdminUnlocked: () => admin.isUnlocked(),
+  onRequestAdminUnlock: () => admin.openPinGate(() => rankingModal.refresh()),
+  onLockAdmin: () => admin.lock(),
+  onClose() {
+    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen() && !studio.isOpen() && !admin.isOpen()) {
+      store.dispatch({ type: 'RESUME_GAME' });
+    }
   },
   showNotice,
 });
@@ -688,12 +723,139 @@ function syncSettingsModal(state) {
   updateActiveSetLabels();
 }
 
+// ---------------- Team ranking registration on #gameover-modal ----------------
+let soloRoundSeq = 0;
+let lastPreparedGameOverKey = null;
+const submittedGameOverKeys = new Set();
+let gameoverRankBusy = false;
+
+function getGameOverRoundKey(state) {
+  const meta = store.getMeta?.() || {};
+  if (meta.adapter === 'cloudStore') {
+    const snap = store.getRoomSnapshot?.() || {};
+    return `coop:${meta.roomCode || ''}:${snap.meta?.startAt || 0}:${meta.groupId || ''}`;
+  }
+  return `solo:${soloRoundSeq}`;
+}
+
+function getCoopGroupInfo() {
+  const meta = store.getMeta?.() || {};
+  if (meta.adapter !== 'cloudStore') return null;
+  const snap = store.getRoomSnapshot?.() || {};
+  const grp = snap.groups?.[meta.groupId] || null;
+  const members = Object.values(snap.members || {}).filter((m) => m && m.role === 'student' && m.groupId === meta.groupId);
+  let names = members.map((m) => m.name).filter(Boolean);
+  if (names.length === 0 && grp?.players) {
+    names = Object.values(grp.players).map((p) => p?.name).filter(Boolean);
+  }
+  let quizCorrect = 0;
+  let quizTotal = 0;
+  for (const m of members) {
+    const st = m.stats || {};
+    quizCorrect += Number(st.quizCorrect) || 0;
+    quizTotal += (Number(st.quizAsked) || 0) + (Number(st.quizWrong) || 0);
+  }
+  return {
+    groupName: String(grp?.name || meta.groupId || '').slice(0, 20),
+    memberNames: names.join(', ').slice(0, 40),
+    quizCorrect,
+    quizTotal,
+    hasMemberStats: members.length > 0,
+    quizTitle: snap.quizSet?.title || '',
+  };
+}
+
+function setGameoverRankStatus(text, tone = 'muted') {
+  if (!gameoverRankStatus) return;
+  gameoverRankStatus.textContent = text;
+  gameoverRankStatus.className = `rank-inline-status tone-${tone}`;
+}
+
+function setGameoverRankLocked(locked) {
+  if (btnGameoverRankSubmit) {
+    btnGameoverRankSubmit.disabled = locked;
+    btnGameoverRankSubmit.textContent = locked ? '등록 완료' : '🏆 팀 랭킹 등록';
+  }
+  if (gameoverRankTeam) gameoverRankTeam.disabled = locked;
+  if (gameoverRankMembers) gameoverRankMembers.disabled = locked;
+}
+
+function prepareGameOverRanking(state) {
+  const key = getGameOverRoundKey(state);
+  if (key === lastPreparedGameOverKey) return;
+  lastPreparedGameOverKey = key;
+  gameoverRankBusy = false;
+  const coop = getCoopGroupInfo();
+  if (gameoverRankTeam) gameoverRankTeam.value = coop ? coop.groupName : '';
+  if (gameoverRankMembers) gameoverRankMembers.value = coop ? coop.memberNames : '';
+  const { unitLabel } = resolveRankingUnit(state.activeUnitIds, coop?.quizTitle || state.roomQuizTitle || '');
+  if (gameoverRankUnit) gameoverRankUnit.textContent = `출제 단원: ${unitLabel} · ${coop ? '모둠 협동' : '1인 플레이'}`;
+  const done = submittedGameOverKeys.has(key);
+  setGameoverRankLocked(done);
+  setGameoverRankStatus(done ? '이 판의 기록은 이미 등록되었습니다.' : '팀명을 입력하고 명예의 전당에 기록을 남겨 보세요!', done ? 'ok' : 'muted');
+}
+
+async function submitGameOverRanking() {
+  const state = store.getState();
+  if (state.phase !== 'gameover' || gameoverRankBusy) return;
+  const key = getGameOverRoundKey(state);
+  if (submittedGameOverKeys.has(key)) {
+    setGameoverRankLocked(true);
+    return;
+  }
+  const teamName = (gameoverRankTeam?.value || '').trim().slice(0, 20);
+  if (!teamName) {
+    setGameoverRankStatus('팀명을 입력해 주세요. (최대 20자)', 'warn');
+    gameoverRankTeam?.focus();
+    return;
+  }
+  const coop = getCoopGroupInfo();
+  const { unitKey, unitLabel } = resolveRankingUnit(state.activeUnitIds, coop?.quizTitle || state.roomQuizTitle || '');
+  const quizCorrect = coop?.hasMemberStats ? coop.quizCorrect : (Number(state.quizStats?.correct) || 0);
+  const quizTotal = coop?.hasMemberStats
+    ? coop.quizTotal
+    : (Number(state.quizStats?.asked) || 0) + (Number(state.quizStats?.wrongAttempts) || 0);
+  const entry = {
+    teamName,
+    members: (gameoverRankMembers?.value || '').trim().slice(0, 40),
+    score: Number(state.score) || 0,
+    dishes: Number(state.servedCount) || 0,
+    quizCorrect,
+    quizTotal,
+    unitKey,
+    unitLabel,
+    mode: coop ? 'coop' : 'solo',
+    createdAt: Date.now(),
+  };
+  gameoverRankBusy = true;
+  if (btnGameoverRankSubmit) {
+    btnGameoverRankSubmit.disabled = true;
+    btnGameoverRankSubmit.textContent = '등록 중...';
+  }
+  setGameoverRankStatus('랭킹을 저장하는 중...', 'info');
+  const res = await rankingService.saveEntry(entry);
+  gameoverRankBusy = false;
+  if (getGameOverRoundKey(store.getState()) !== key) return;
+  if (res.ok) {
+    submittedGameOverKeys.add(key);
+    setGameoverRankLocked(true);
+    const where = res.storage === 'firebase' ? 'Firebase에 저장됨' : (res.fallback ? '오프라인 폴백: 이 기기에 저장됨' : '이 기기에 저장됨');
+    setGameoverRankStatus(`'${teamName}' 팀 랭킹 등록 완료! (${where})`, 'ok');
+    showNotice(`🏆 '${teamName}' 팀 랭킹 등록 완료!`, 'success');
+  } else {
+    setGameoverRankLocked(false);
+    setGameoverRankStatus(res.error || '랭킹 등록에 실패했습니다.', 'danger');
+  }
+}
+
 function syncGameOver(state) {
   if (state.phase !== 'gameover') {
     gameoverModal.classList.add('hidden');
+    lastPreparedGameOverKey = null;
     return;
   }
   gameoverModal.classList.remove('hidden');
+  prepareGameOverRanking(state);
   const starCount = state.score >= 800 ? 3 : state.score >= 420 ? 2 : state.score >= 120 ? 1 : 0;
   gameoverStars.textContent = '★'.repeat(starCount) + '☆'.repeat(3 - starCount);
   finalScore.textContent = `${state.score.toLocaleString()}점`;
@@ -783,7 +945,7 @@ function attachStore(nextStore) {
 // Quiz actions
 function requestOrderQuiz() {
   const state = store.getState();
-  if (state.phase !== 'playing' || state.paused || state.activeQuiz) return;
+  if (state.phase !== 'playing' || state.paused || state.activeQuiz || studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isRankingOpen()) return;
   resetAllInputs();
   store.dispatch({ type: 'OPEN_ORDER_QUIZ' });
 }
@@ -822,10 +984,12 @@ btnStart.addEventListener('click', () => {
   exitOpen = false;
   studio.close();
   admin.close({ notifyClose: false });
+  rankingModal?.close?.();
   classroom.close();
   if (store !== localStore) {
     attachStore(localStore);
   }
+  soloRoundSeq += 1;
   store.dispatch({ type: 'START_GAME' });
 });
 
@@ -835,6 +999,7 @@ if (btnOpenClassroom) {
     resetAllInputs();
     studio.close();
     admin.close({ notifyClose: false });
+    rankingModal?.close?.();
     classroom.open('teacher');
   });
 }
@@ -870,7 +1035,7 @@ btnSettings.addEventListener('click', () => {
 
 btnSettingsClose.addEventListener('click', () => {
   settingsOpen = false;
-  if (store.getState().phase === 'playing' && !exitOpen && !studio.isOpen() && !classroom.isModalOpen() && !admin.isOpen()) {
+  if (store.getState().phase === 'playing' && !exitOpen && !studio.isOpen() && !classroom.isModalOpen() && !admin.isOpen() && !isRankingOpen()) {
     store.dispatch({ type: 'RESUME_GAME' });
   } else {
     syncSettingsModal(store.getState());
@@ -946,7 +1111,7 @@ btnExit.addEventListener('click', () => {
 
 btnExitCancel.addEventListener('click', () => {
   exitOpen = false;
-  if (store.getState().phase === 'playing' && !settingsOpen && !studio.isOpen() && !classroom.isModalOpen() && !admin.isOpen()) {
+  if (store.getState().phase === 'playing' && !settingsOpen && !studio.isOpen() && !classroom.isModalOpen() && !admin.isOpen() && !isRankingOpen()) {
     store.dispatch({ type: 'RESUME_GAME' });
   } else {
     exitModal.classList.add('hidden');
@@ -958,6 +1123,7 @@ btnExitConfirm.addEventListener('click', () => {
   settingsOpen = false;
   studio.close();
   admin.close({ notifyClose: false });
+  rankingModal?.close?.();
   resetAllInputs();
   if (store.getMeta?.().adapter === 'cloudStore') {
     classroom.leaveActiveRoom();
@@ -972,8 +1138,32 @@ btnRestart.addEventListener('click', () => {
     showNotice('선생님이 다음 라운드를 시작하면 자동으로 다시 시작됩니다!', 'info');
     return;
   }
+  soloRoundSeq += 1;
   store.dispatch({ type: 'START_GAME' });
 });
+
+if (btnOpenRanking) {
+  btnOpenRanking.addEventListener('click', () => {
+    ensureAudio();
+    resetAllInputs();
+    rankingModal.open('all');
+  });
+}
+if (btnGameoverViewRanking) {
+  btnGameoverViewRanking.addEventListener('click', () => rankingModal.open('all'));
+}
+if (btnGameoverRankSubmit) {
+  btnGameoverRankSubmit.addEventListener('click', () => { submitGameOverRanking(); });
+}
+for (const inputEl of [gameoverRankTeam, gameoverRankMembers]) {
+  if (!inputEl) continue;
+  inputEl.addEventListener('keydown', (e) => {
+    if (e.code === 'Enter') {
+      e.preventDefault();
+      submitGameOverRanking();
+    }
+  });
+}
 
 btnToTitle.addEventListener('click', () => {
   if (store.getMeta?.().adapter === 'cloudStore') {
@@ -1006,7 +1196,7 @@ function releaseJoystick() {
 }
 
 joystickZone.addEventListener('pointerdown', (e) => {
-  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen() || admin.isOpen()) return;
+  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isRankingOpen()) return;
   if (e.pointerType === 'pen' && e.buttons === 0) return;
   if (joystickPointerId !== null) return;
   e.preventDefault();
@@ -1080,7 +1270,7 @@ function releaseUseButton() {
 }
 
 btnUse.addEventListener('pointerdown', (e) => {
-  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen() || admin.isOpen()) return;
+  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isRankingOpen()) return;
   if (e.pointerType === 'pen' && e.buttons === 0) return;
   e.preventDefault();
   ensureAudio();
@@ -1140,6 +1330,14 @@ window.addEventListener('keydown', (e) => {
   if (admin.isOpen()) {
     if (!isTypingTarget(e.target) || e.code === 'Escape') {
       admin.handleKeydown(e);
+    }
+    return;
+  }
+
+  if (isRankingOpen()) {
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      rankingModal.close();
     }
     return;
   }
@@ -1208,7 +1406,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('keyup', (e) => {
-  if (studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isTypingTarget(e.target)) {
+  if (studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isRankingOpen() || isTypingTarget(e.target)) {
     return;
   }
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {

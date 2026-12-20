@@ -27,6 +27,7 @@ export function createAdminController({
   getCurrentUnitIds,
   onConfirmUnits,
   onOpenStudio,
+  onOpenRanking,
   onClose,
   showNotice,
 } = {}) {
@@ -38,6 +39,8 @@ export function createAdminController({
       openPinGate() {},
       close() {},
       isOpen() { return false; },
+      isUnlocked() { return false; },
+      lock() {},
       handleKeydown() { return false; },
       refresh() {},
     };
@@ -58,6 +61,7 @@ export function createAdminController({
   const jsonFileInput = document.getElementById('admin-json-file');
   const btnImportJson = document.getElementById('btn-admin-import-json');
   const btnOpenStudio = document.getElementById('btn-admin-open-studio');
+  const btnOpenRanking = document.getElementById('btn-admin-open-ranking');
   const pinNewInput = document.getElementById('admin-pin-new');
   const pinConfirmInput = document.getElementById('admin-pin-confirm');
   const btnPinSave = document.getElementById('btn-admin-pin-save');
@@ -66,6 +70,8 @@ export function createAdminController({
 
   let pinModalOpen = false;
   let panelOpen = false;
+  let unlocked = false;
+  let pendingUnlockCallback = null;
   let enteredPin = '';
   let pinChecking = false;
   let pinResetTimer = null;
@@ -99,7 +105,8 @@ export function createAdminController({
     renderPinDots();
   }
 
-  function openPinGate() {
+  function openPinGate(onUnlocked = null) {
+    pendingUnlockCallback = typeof onUnlocked === 'function' ? onUnlocked : null;
     panelOpen = false;
     panelModal.classList.add('hidden');
     clearPinInput();
@@ -108,11 +115,13 @@ export function createAdminController({
     pinModal.classList.remove('hidden');
   }
 
-  function closePinGate({ notifyClose = true } = {}) {
+  function closePinGate({ notifyClose = true, clearUnlock = true } = {}) {
     clearPinInput();
     setPinError('');
+    pendingUnlockCallback = null;
     pinModalOpen = false;
     pinModal.classList.add('hidden');
+    if (clearUnlock) unlocked = false;
     if (notifyClose && onClose) onClose();
   }
 
@@ -121,6 +130,7 @@ export function createAdminController({
     pinModal.classList.add('hidden');
     clearPinInput();
     setPinError('');
+    unlocked = true;
     draftUnitIds = pruneMissingUnitIds(getCurrentUnitIds ? getCurrentUnitIds() : SOCIAL_UNIT_IDS);
     panelOpen = true;
     panelModal.classList.remove('hidden');
@@ -128,12 +138,14 @@ export function createAdminController({
     setStatus('출제할 단원을 선택한 뒤 [선택한 단원 확정 및 저장]을 눌러 주세요.', 'muted');
   }
 
-  function close({ notifyClose = true } = {}) {
+  function close({ notifyClose = true, keepUnlocked = false } = {}) {
     const wasOpen = pinModalOpen || panelOpen;
     clearPinInput();
     setPinError('');
+    pendingUnlockCallback = null;
     pinModalOpen = false;
     panelOpen = false;
+    if (!keepUnlocked) unlocked = false;
     pinModal.classList.add('hidden');
     panelModal.classList.add('hidden');
     if (pinNewInput) pinNewInput.value = '';
@@ -150,7 +162,15 @@ export function createAdminController({
     if (enteredPin.length === 4) {
       pinChecking = true;
       if (verifyAdminPin(enteredPin)) {
-        openPanel();
+        unlocked = true;
+        const cb = pendingUnlockCallback;
+        pendingUnlockCallback = null;
+        if (cb) {
+          closePinGate({ notifyClose: false, clearUnlock: false });
+          cb();
+        } else {
+          openPanel();
+        }
       } else {
         setPinError('PIN 번호가 일치하지 않습니다. 다시 입력해 주세요.');
         if (pinDotsWrap) {
@@ -350,6 +370,14 @@ export function createAdminController({
     });
   }
 
+  // Open Hall of Fame with admin unlock retained (delete / clear-all visible)
+  if (btnOpenRanking) {
+    btnOpenRanking.addEventListener('click', () => {
+      close({ notifyClose: false, keepUnlocked: true });
+      if (onOpenRanking) onOpenRanking();
+    });
+  }
+
   // Change Admin PIN
   if (btnPinSave && pinNewInput && pinConfirmInput) {
     for (const inputEl of [pinNewInput, pinConfirmInput]) {
@@ -434,6 +462,8 @@ export function createAdminController({
     openPinGate,
     close,
     isOpen() { return pinModalOpen || panelOpen; },
+    isUnlocked() { return unlocked; },
+    lock() { unlocked = false; },
     handleKeydown,
     refresh() {
       if (panelOpen) renderPanel();

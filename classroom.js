@@ -31,6 +31,7 @@ import {
   createMemoryRtdbBackend,
   buildClassroomCsv,
 } from './store.js';
+import { resolveRankingUnit } from './ranking.js';
 
 function formatClock(sec) {
   const s = Math.max(0, Math.ceil(sec));
@@ -67,7 +68,7 @@ function buildJoinUrl(roomCode) {
   }
 }
 
-export function createClassroomController({ onAttachStore, onReturnSolo, getCurrentSettings, showNotice } = {}) {
+export function createClassroomController({ onAttachStore, onReturnSolo, getCurrentSettings, showNotice, rankingService, onOpenRanking } = {}) {
   const modal = document.getElementById('classroomModal');
   if (!modal) {
     return {
@@ -142,6 +143,11 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   const monStatusBadge = document.getElementById('mon-status-badge');
   const monGroupsGrid = document.getElementById('mon-groups-grid');
   const monStudentsBody = document.getElementById('mon-students-body');
+  const monRankingSection = document.getElementById('mon-ranking-section');
+  const monRankList = document.getElementById('mon-rank-list');
+  const monRankStatus = document.getElementById('mon-rank-status');
+  const btnMonRankAll = document.getElementById('btn-mon-rank-all');
+  const btnMonRanking = document.getElementById('btn-mon-ranking');
   const btnMonQr = document.getElementById('btn-mon-qr');
   const btnMonCsv = document.getElementById('btn-mon-csv');
   const btnMonEnd = document.getElementById('btn-mon-end');
@@ -158,6 +164,11 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   let foundRoomInfo = null;
   let uiTimer = null;
   let autoEndStartAt = 0;
+  let lastRankSnap = null;
+  let renderedRankKey = '';
+  const registeredGroupKeys = new Set();
+  const monRankDrafts = new Map();
+  let rankBatchBusy = false;
   const demoSharedRoot = { data: {}, watchers: new Set(), connWatchers: new Set(), connected: true, uidSeq: 0 };
 
   function setStatus(msg, tone = 'muted') {
@@ -462,6 +473,220 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
         monStudentsBody.appendChild(tr);
       }
     }
+
+    renderMonitorRanking(snap);
+  }
+
+  // ---------------- Team Ranking registration (teacher monitor, round end) ----------------
+  function getRankRoundKey(snap) {
+    return `${snap.roomCode}:${snap.meta?.startAt || 0}`;
+  }
+
+  function buildGroupRankEntries(snap) {
+    const roundKey = getRankRoundKey(snap);
+    const { unitKey, unitLabel } = resolveRankingUnit(snap.meta?.activeUnitIds, snap.quizSet?.title || '');
+    const membersList = Object.values(snap.members || {}).filter((m) => m && m.role === 'student');
+    const groupList = Object.values(snap.groups || {})
+      .filter(Boolean)
+      .sort((a, b) => (b.score || 0) - (a.score || 0));
+
+    return groupList.map((grp) => {
+      const gm = membersList.filter((m) => m.groupId === grp.id);
+      let quizCorrect = 0;
+      let quizTotal = 0;
+      for (const m of gm) {
+        const st = m.stats || {};
+        quizCorrect += Number(st.quizCorrect) || 0;
+        quizTotal += (Number(st.quizAsked) || 0) + (Number(st.quizWrong) || 0);
+      }
+      const draftKey = `${roundKey}:${grp.id}`;
+      const draft = monRankDrafts.get(draftKey) || {};
+      const defaultTeam = String(grp.name || grp.id || '모둠').slice(0, 20);
+      const defaultMembers = gm.map((m) => m.name || '학생').join(', ').slice(0, 40);
+      return {
+        draftKey,
+        group: grp,
+        teamName: draft.teamName !== undefined ? draft.teamName : defaultTeam,
+        members: draft.members !== undefined ? draft.members : defaultMembers,
+        score: Number(grp.score) || 0,
+        dishes: Number(grp.servedCount) || 0,
+        quizCorrect,
+        quizTotal,
+        unitKey,
+        unitLabel,
+      };
+    });
+  }
+
+  function toRankPayload(item) {
+    return {
+      teamName: String(item.teamName || '').trim().slice(0, 20),
+      members: String(item.members || '').trim().slice(0, 40),
+      score: item.score,
+      dishes: item.dishes,
+      quizCorrect: item.quizCorrect,
+      quizTotal: item.quizTotal,
+      unitKey: item.unitKey,
+      unitLabel: item.unitLabel,
+      mode: 'coop',
+      createdAt: Date.now(),
+    };
+  }
+
+  function setMonRankStatus(text, tone = 'muted') {
+    if (!monRankStatus) return;
+    monRankStatus.textContent = text;
+    monRankStatus.className = `rank-inline-status tone-${tone}`;
+  }
+
+  function storageMsg(res) {
+    return res.storage === 'firebase' ? 'Firebase에 저장' : (res.fallback ? '오프라인이라 이 기기에 저장' : '이 기기에 저장');
+  }
+
+  function syncRankAllButton(items) {
+    if (!btnMonRankAll || rankBatchBusy) return;
+    const pending = items.filter((it) => !registeredGroupKeys.has(it.draftKey));
+    btnMonRankAll.disabled = pending.length === 0;
+    btnMonRankAll.textContent = pending.length === 0 ? '전체 등록 완료' : '전체 모둠 일괄 랭킹 등록';
+  }
+
+  function renderMonitorRanking(snap, force = false) {
+    if (!monRankingSection || !monRankList) return;
+    const finished = snap?.meta?.status === 'finished';
+    monRankingSection.classList.toggle('hidden', !finished);
+    if (!finished) {
+      renderedRankKey = '';
+      return;
+    }
+    lastRankSnap = snap;
+    const roundKey = getRankRoundKey(snap);
+    const items = buildGroupRankEntries(snap);
+    if (!force && renderedRankKey === roundKey) {
+      syncRankAllButton(items);
+      return;
+    }
+    renderedRankKey = roundKey;
+    if (!force) {
+      setMonRankStatus('팀명·팀원을 확인한 뒤 등록해 주세요.', 'muted');
+    }
+    monRankList.innerHTML = '';
+
+    if (items.length === 0) {
+      const em = document.createElement('div');
+      em.className = 'rank-empty';
+      em.textContent = '등록할 모둠이 없습니다.';
+      monRankList.appendChild(em);
+    }
+
+    items.forEach((item, idx) => {
+      const done = registeredGroupKeys.has(item.draftKey);
+      const row = document.createElement('div');
+      row.className = 'mon-rank-row';
+
+      const pos = document.createElement('span');
+      pos.className = 'mon-rank';
+      pos.textContent = `${idx + 1}위`;
+
+      const teamInput = document.createElement('input');
+      teamInput.type = 'text';
+      teamInput.className = 'mon-rank-input';
+      teamInput.maxLength = 20;
+      teamInput.value = item.teamName;
+      teamInput.placeholder = '팀명 (필수)';
+      teamInput.setAttribute('aria-label', `${item.group.name || item.group.id} 팀명`);
+
+      const memInput = document.createElement('input');
+      memInput.type = 'text';
+      memInput.className = 'mon-rank-input';
+      memInput.maxLength = 40;
+      memInput.value = item.members;
+      memInput.placeholder = '팀원 이름 (선택)';
+      memInput.setAttribute('aria-label', `${item.group.name || item.group.id} 팀원`);
+
+      const saveDraft = () => {
+        monRankDrafts.set(item.draftKey, { teamName: teamInput.value, members: memInput.value });
+      };
+      teamInput.addEventListener('input', saveDraft);
+      memInput.addEventListener('input', saveDraft);
+
+      const stats = document.createElement('span');
+      stats.className = 'mon-rank-stats';
+      stats.textContent = `${item.score.toLocaleString()}점 · 요리 ${item.dishes} · 퀴즈 ${item.quizCorrect}/${item.quizTotal}`;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gold-btn mon-rank-btn';
+      btn.textContent = done ? '등록 완료' : '등록';
+      btn.disabled = done;
+      teamInput.disabled = done;
+      memInput.disabled = done;
+      btn.addEventListener('click', async () => {
+        if (!rankingService || registeredGroupKeys.has(item.draftKey)) return;
+        const payload = toRankPayload({ ...item, teamName: teamInput.value, members: memInput.value });
+        if (!payload.teamName) {
+          setMonRankStatus('팀명을 입력해 주세요.', 'warn');
+          teamInput.focus();
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = '등록 중...';
+        const res = await rankingService.saveEntry(payload);
+        if (res.ok) {
+          registeredGroupKeys.add(item.draftKey);
+          setMonRankStatus(`'${payload.teamName}' 랭킹 등록 완료 (${storageMsg(res)})`, 'ok');
+          if (lastRankSnap) renderMonitorRanking(lastRankSnap, true);
+        } else {
+          btn.disabled = false;
+          btn.textContent = '등록';
+          setMonRankStatus(res.error || '등록에 실패했습니다.', 'danger');
+        }
+      });
+
+      row.append(pos, teamInput, memInput, stats, btn);
+      monRankList.appendChild(row);
+    });
+
+    syncRankAllButton(items);
+  }
+
+  if (btnMonRankAll) {
+    btnMonRankAll.addEventListener('click', async () => {
+      if (!rankingService || !lastRankSnap) return;
+      const items = buildGroupRankEntries(lastRankSnap).filter((it) => !registeredGroupKeys.has(it.draftKey));
+      const valid = items.filter((it) => String(it.teamName || '').trim());
+      if (valid.length === 0) {
+        setMonRankStatus(items.length === 0 ? '이미 모든 모둠을 등록했습니다.' : '팀명을 입력해 주세요.', 'warn');
+        return;
+      }
+      btnMonRankAll.disabled = true;
+      btnMonRankAll.textContent = '등록 중...';
+      rankBatchBusy = true;
+      let okCount = 0;
+      let lastRes = null;
+      for (const it of valid) {
+        const res = await rankingService.saveEntry(toRankPayload(it));
+        if (res.ok) {
+          registeredGroupKeys.add(it.draftKey);
+          okCount += 1;
+          lastRes = res;
+        }
+      }
+      rankBatchBusy = false;
+      const skipped = items.length - valid.length;
+      setMonRankStatus(
+        okCount > 0
+          ? `${okCount}개 모둠 일괄 등록 완료 (${storageMsg(lastRes)})${skipped > 0 ? ` · 팀명 없는 ${skipped}개 모둠 제외` : ''}`
+          : '등록에 실패했습니다.',
+        okCount > 0 ? 'ok' : 'danger',
+      );
+      renderMonitorRanking(lastRankSnap, true);
+    });
+  }
+
+  if (btnMonRanking) {
+    btnMonRanking.addEventListener('click', () => {
+      if (onOpenRanking) onOpenRanking();
+    });
   }
 
   function openQrModal() {
@@ -676,12 +901,19 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   async function leaveActiveRoom() {
     if (uiTimer) { clearInterval(uiTimer); uiTimer = null; }
     autoEndStartAt = 0;
+    if (roomUnsub) { roomUnsub(); roomUnsub = null; }
+    if (connUnsub) { connUnsub(); connUnsub = null; }
     if (cloud) {
       await cloud.leaveRoom();
     }
-    if (roomUnsub) { roomUnsub(); roomUnsub = null; }
-    if (connUnsub) { connUnsub(); connUnsub = null; }
     cloud = null;
+    lastRankSnap = null;
+    renderedRankKey = '';
+    registeredGroupKeys.clear();
+    monRankDrafts.clear();
+    if (monRankingSection) monRankingSection.classList.add('hidden');
+    if (monRankList) monRankList.innerHTML = '';
+    setMonRankStatus('팀명·팀원을 확인한 뒤 등록해 주세요.', 'muted');
     monitorOverlay.classList.add('hidden');
     monitorOpen = false;
     syncCountdown.classList.add('hidden');

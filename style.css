@@ -2941,4 +2941,496 @@ body[data-input-mode="touch"][data-phase="playing"] #touch-controls {
   }
 }
 
+/* ==========================================================================
+   STEP 6: Team Ranking Registration & Hall of Fame (>=48px touch targets)
+   ========================================================================== */
+
+.gold-btn {
+  min-height: 48px;
+  padding: 0 20px;
+  border-radius: 14px;
+  font-family: var(--font-display);
+  font-size: 17px;
+  letter-spacing: 0.02em;
+  background: linear-gradient(180deg, #F6BC4A, #DC9218);
+  color: #3B2308;
+  box-shadow: 0 4px 0 #A5690A;
+  transition: transform 0.1s ease, filter 0.12s ease;
+}
+
+.gold-btn:active {
+  transform: translateY(2px);
+}
+
+.gold-btn.compact-btn {
+  min-height: 48px;
+  padding: 0 14px;
+  font-size: 13.5px;
+  box-shadow: 0 3px 0 #A5690A;
+}
+
+.gold-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Expanded Game Over card with Team Ranking registration form */
+.gameover-card {
+  width: min(94vw, 720px);
+  max-height: 94dvh;
+  padding: 14px 20px;
+  touch-action: pan-y;
+}
+
+.gameover-card h2 {
+  font-size: 22px;
+  margin: 2px 0 4px;
+}
+
+.gameover-card .stars-row {
+  font-size: 24px;
+  line-height: 1;
+  margin: 0 0 8px;
+}
+
+.gameover-card .final-score-box {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 14px;
+  margin-bottom: 10px;
+}
+
+.gameover-card .final-score-box strong {
+  font-size: 32px;
+  line-height: 1.05;
+}
+
+.gameover-card .summary-grid {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.gameover-ranking-box {
+  background: #F4E8D6;
+  border: 1.5px solid rgba(217, 146, 24, 0.35);
+  border-radius: 16px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gameover-rank-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gameover-rank-head strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.gameover-rank-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.gameover-rank-inputs input {
+  width: 100%;
+  min-height: 48px;
+  border: 1.5px solid rgba(94, 65, 45, 0.24);
+  border-radius: 12px;
+  background: #FFFDF8;
+  padding: 0 12px;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.gameover-rank-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gameover-rank-actions .gold-btn,
+.gameover-rank-actions .secondary-btn {
+  min-height: 48px;
+  padding: 0 16px;
+  font-size: 15px;
+  flex: 1;
+  min-width: 140px;
+}
+
+.rank-inline-status {
+  font-size: 12px;
+  font-weight: 800;
+  min-height: 16px;
+}
+
+.rank-inline-status.tone-muted { color: var(--ink-muted); }
+.rank-inline-status.tone-ok { color: var(--basil-dark); }
+.rank-inline-status.tone-info { color: var(--sky); }
+.rank-inline-status.tone-warn { color: var(--honey-dark); }
+.rank-inline-status.tone-danger { color: var(--danger); }
+
+/* Teacher Monitor post-round batch ranking registration */
+.mon-ranking-section {
+  background: #FEF6E0;
+  border: 1.5px solid rgba(217, 146, 24, 0.4);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mon-rank-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mon-rank-head h3 {
+  margin: 0;
+}
+
+.mon-rank-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 185px;
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+
+.mon-rank-row {
+  display: grid;
+  grid-template-columns: 44px minmax(140px, 1fr) minmax(140px, 1.15fr) 150px auto;
+  gap: 7px;
+  align-items: center;
+  background: var(--bg-surface);
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+  padding: 6px 8px;
+}
+
+.mon-rank-input {
+  width: 100%;
+  min-height: 48px;
+  border: 1.5px solid rgba(94, 65, 45, 0.22);
+  border-radius: 10px;
+  background: #FFFBF4;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.mon-rank-stats {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--ink-muted);
+  text-align: right;
+  line-height: 1.3;
+}
+
+.mon-rank-stats strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 16px;
+  color: var(--primary-dark);
+}
+
+.mon-rank-btn {
+  min-height: 48px;
+  min-width: 88px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+/* Hall of Fame Modal (#rankingModal) */
+#rankingModal {
+  z-index: 44;
+}
+
+.ranking-card {
+  width: min(96vw, 880px);
+  height: min(92dvh, 570px);
+  padding: 15px 18px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  text-align: left;
+  overflow: hidden;
+}
+
+.ranking-head-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ranking-head-left h2 {
+  font-family: var(--font-display);
+  font-size: 23px;
+  margin: 0;
+}
+
+.ranking-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rank-head-btn {
+  min-height: 48px;
+  padding: 0 13px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.rank-filter-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 7px;
+}
+
+.rank-filter-btn {
+  min-height: 48px;
+  border-radius: 12px;
+  background: #EFE0CA;
+  border: 2px solid rgba(94, 65, 45, 0.16);
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink-muted);
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+}
+
+.rank-filter-btn.active {
+  background: #FFFDF8;
+  border-color: var(--honey-dark);
+  color: var(--ink);
+  box-shadow: 0 3px 0 rgba(196, 125, 24, 0.25);
+}
+
+.rank-filter-btn:active {
+  transform: translateY(1px);
+}
+
+.rank-admin-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: #FCE8E6;
+  border: 1.5px solid rgba(200, 62, 55, 0.35);
+  border-radius: 12px;
+  padding: 6px 10px;
+}
+
+.rank-admin-bar strong {
+  font-size: 13px;
+  color: #8C2721;
+}
+
+.rank-admin-actions {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.rank-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  touch-action: pan-y;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-right: 3px;
+}
+
+.rank-empty {
+  background: var(--bg-surface);
+  border: 1.5px dashed var(--line);
+  border-radius: 14px;
+  padding: 36px 20px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.rank-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  background: var(--bg-surface);
+  border: 2px solid var(--line);
+  border-radius: 14px;
+  padding: 9px 12px;
+}
+
+.rank-row.rank-top-1 {
+  background: linear-gradient(90deg, #FFF5D1, #FFFDF6);
+  border-color: #E5A924;
+}
+
+.rank-row.rank-top-2 {
+  background: linear-gradient(90deg, #F0F3F7, #FFFDF8);
+  border-color: #9CA8B6;
+}
+
+.rank-row.rank-top-3 {
+  background: linear-gradient(90deg, #FCEAD9, #FFFDF8);
+  border-color: #C87E46;
+}
+
+.rank-badge {
+  flex-shrink: 0;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: #EFE0CA;
+  font-family: var(--font-display);
+  font-size: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink);
+}
+
+.rank-badge.rank-medal-1,
+.rank-badge.rank-medal-2,
+.rank-badge.rank-medal-3 {
+  font-size: 26px;
+  background: transparent;
+}
+
+.rank-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rank-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rank-team-name {
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.rank-unit-chip {
+  background: #EFE0CA;
+  color: var(--ink);
+}
+
+.rank-mode-solo {
+  background: #E8F1FA;
+  color: #1F5B84;
+}
+
+.rank-sub-row {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rank-metrics {
+  flex-shrink: 0;
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rank-score {
+  font-family: var(--font-display);
+  font-size: 21px;
+  line-height: 1.1;
+  color: var(--primary-dark);
+}
+
+.rank-detail {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.rank-del-btn {
+  flex-shrink: 0;
+  min-width: 58px;
+  min-height: 48px;
+  border-radius: 11px;
+  background: #FCE6E5;
+  border: 1.5px solid rgba(200, 62, 55, 0.35);
+  color: #9A2B24;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.rank-status {
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.rank-status.tone-muted { color: var(--ink-muted); }
+.rank-status.tone-ok { color: var(--basil-dark); }
+.rank-status.tone-info { color: var(--sky); }
+.rank-status.tone-warn { color: var(--honey-dark); }
+.rank-status.tone-danger { color: var(--danger); }
+
+@media (max-width: 720px) {
+  .gameover-card .summary-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .gameover-rank-inputs {
+    grid-template-columns: 1fr;
+  }
+
+  .mon-rank-row {
+    grid-template-columns: 1fr;
+  }
+
+  .mon-rank-stats {
+    text-align: left;
+  }
+
+  .rank-filter-tabs {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+
 

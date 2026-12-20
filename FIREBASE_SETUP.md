@@ -70,6 +70,14 @@ GitHub Pages에 배포한 주소에서 익명 로그인과 DB 접속을 허용�
           }
         }
       }
+    },
+    "rankings": {
+      ".read": "auth != null",
+      ".write": "auth != null",
+      ".indexOn": ["unitKey", "score"],
+      "$entryId": {
+        ".validate": "!newData.exists() || (newData.hasChildren(['teamName', 'score', 'dishes', 'quizCorrect', 'quizTotal', 'unitKey', 'unitLabel', 'mode', 'createdAt']) && newData.child('teamName').isString() && newData.child('teamName').val().length <= 20 && newData.child('score').isNumber() && newData.child('score').val() >= 0 && (newData.child('unitKey').val() === 'unit1' || newData.child('unitKey').val() === 'unit2' || newData.child('unitKey').val() === 'unit3' || newData.child('unitKey').val() === 'mixed') && (newData.child('mode').val() === 'coop' || newData.child('mode').val() === 'solo'))"
+      }
     }
   }
 }
@@ -79,6 +87,7 @@ GitHub Pages에 배포한 주소에서 익명 로그인과 DB 접속을 허용�
 - 로그인하지 않은 외부 접근(`auth == null`)은 모든 읽기/쓰기를 차단합니다.
 - 대기실(`lobby`)에서는 학생들이 6자리 방 코드 조회, 모둠 입장·이동 트랜잭션을 안전하게 수행할 수 있습니다.
 - 교사가 **전체 게임 시작**을 누르면(`status === 'playing'`), 방 설정(`meta`)과 문제 세트(`quizSet`)는 교사(`hostUid`)만 바꿀 수 있고, 학생은 **자신의 참여 기록(`members/$uid`)과 속한 모둠 주방(`groups/$groupId`)**만 동기화할 수 있습니다.
+- **명예의 전당(`rankings`)**은 익명 로그인(`auth != null`)을 거친 기기에서 필수 필드·글자 수(`teamName <= 20`)·유효한 `unitKey`/`mode`를 검증해 저장·조회할 수 있으며, UI에서는 관리자(교사) PIN 인증이 해제된 상태에서만 개별 삭제·전체 초기화 버튼이 표시됩니다.
 
 > **참고 (방 데이터 정리):** 수업이 끝난 오래된 방은 Firebase 콘솔 → Realtime Database → `rooms` 아래에서 직접 삭제하면 무료 저장 공간을 쾌적하게 유지할 수 있습니다.
 
