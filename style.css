@@ -2533,3 +2533,412 @@ body[data-input-mode="touch"][data-phase="playing"] #touch-controls {
   }
 }
 
+/* ==========================================================================
+   STEP 5: Teacher Admin PIN Gate & Unit Selector Panel (>=48px touch targets)
+   ========================================================================== */
+
+.title-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.title-card-top .brand-tag {
+  margin-bottom: 0;
+}
+
+.settings-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 48px;
+  min-width: 48px;
+  padding: 0 13px;
+  border-radius: 12px;
+  background: #EFE0CA;
+  border: 1.5px solid rgba(94, 65, 45, 0.25);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  transition: transform 0.08s ease, background-color 0.12s ease;
+}
+
+.admin-trigger-btn:active {
+  transform: translateY(1px);
+  background: #E5D1B6;
+}
+
+.unit-lock-badge {
+  background: #EAF4EC;
+  border-color: rgba(40, 117, 71, 0.35);
+  color: #1D5A35;
+}
+
+/* Admin 4-digit PIN Modal (#adminPinModal) */
+#adminPinModal {
+  z-index: 48;
+}
+
+.pin-card {
+  width: min(92vw, 390px);
+  padding: 20px 22px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.pin-desc {
+  margin: -4px 0 2px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.pin-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 8px 0 2px;
+}
+
+.pin-dots.shake {
+  animation: choiceShake 0.32s ease;
+}
+
+.pin-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(94, 65, 45, 0.38);
+  background: #FFFDF8;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
+}
+
+.pin-dot.filled {
+  background: var(--primary);
+  border-color: var(--primary-dark);
+  transform: scale(1.1);
+}
+
+.pin-error {
+  margin: 0;
+  min-height: 18px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--danger);
+}
+
+.pin-keypad {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.pin-key {
+  min-height: 54px;
+  min-width: 54px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 2px solid rgba(94, 65, 45, 0.22);
+  box-shadow: 0 3px 0 rgba(94, 65, 45, 0.14);
+  font-family: var(--font-display);
+  font-size: 22px;
+  color: var(--ink);
+  transition: transform 0.08s ease, background-color 0.12s ease;
+}
+
+.pin-key:active {
+  transform: translateY(2px);
+  background: #F4E6D2;
+}
+
+.pin-key-util {
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-weight: 800;
+  background: #EFE0CA;
+  color: var(--ink-muted);
+}
+
+/* Teacher Admin Panel Modal (#adminPanelModal) */
+#adminPanelModal {
+  z-index: 46;
+}
+
+.admin-card {
+  width: min(95vw, 860px);
+  max-height: 92dvh;
+  padding: 16px 20px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+  touch-action: pan-y;
+}
+
+.admin-head-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-head-left h2 {
+  font-family: var(--font-display);
+  font-size: 22px;
+  margin: 0;
+}
+
+.admin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.admin-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-section-head strong {
+  font-size: 13.5px;
+}
+
+.admin-selected-summary {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--basil-dark);
+}
+
+.admin-presets {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.admin-preset-btn {
+  min-height: 48px;
+  padding: 0 10px;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  border: 2px solid rgba(94, 65, 45, 0.22);
+  box-shadow: 0 3px 0 rgba(94, 65, 45, 0.12);
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+}
+
+.admin-preset-btn.active {
+  background: #E2F4E8;
+  border-color: var(--basil);
+  color: #1B5A34;
+}
+
+.admin-preset-btn:active {
+  transform: translateY(2px);
+}
+
+.admin-unit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  max-height: 185px;
+  overflow-y: auto;
+  padding-right: 2px;
+  touch-action: pan-y;
+}
+
+.admin-unit-card {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  background: var(--bg-surface);
+  border: 2px solid var(--line);
+  border-radius: 14px;
+  padding: 6px 8px;
+}
+
+.admin-unit-card.selected {
+  background: #EEF9F1;
+  border-color: var(--basil);
+}
+
+.admin-unit-toggle {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  padding: 2px 4px;
+}
+
+.admin-unit-check {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 2px solid rgba(94, 65, 45, 0.35);
+  background: #FFFDF8;
+  color: #FFFFFF;
+  font-size: 16px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.admin-unit-card.selected .admin-unit-check {
+  background: var(--basil);
+  border-color: var(--basil-dark);
+}
+
+.admin-unit-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.admin-unit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.admin-unit-head strong {
+  font-size: 14px;
+}
+
+.admin-unit-count {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--primary-dark);
+  white-space: nowrap;
+}
+
+.admin-unit-title {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-unit-del {
+  flex-shrink: 0;
+  min-width: 48px;
+  min-height: 48px;
+  border-radius: 10px;
+  background: #FCE6E5;
+  color: #9A2B24;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.admin-tools-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.admin-tool-btn {
+  min-height: 48px;
+  padding: 0 16px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.admin-pin-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: #F4E8D6;
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+  padding: 8px 12px;
+}
+
+.admin-pin-inputs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-pin-inputs input {
+  width: 118px;
+  min-height: 48px;
+  border: 1.5px solid rgba(94, 65, 45, 0.25);
+  border-radius: 10px;
+  background: #FFFDF8;
+  padding: 0 10px;
+  font-size: 15px;
+  font-weight: 800;
+  text-align: center;
+  letter-spacing: 0.16em;
+}
+
+.admin-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.admin-status {
+  flex: 1;
+  min-width: 200px;
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.admin-status.tone-muted { color: var(--ink-muted); }
+.admin-status.tone-ok { color: var(--basil-dark); }
+.admin-status.tone-info { color: var(--sky); }
+.admin-status.tone-warn { color: var(--honey-dark); }
+.admin-status.tone-danger { color: var(--danger); }
+
+.admin-confirm-btn {
+  min-height: 48px;
+  padding: 0 24px;
+  font-size: 16.5px;
+}
+
+@media (max-width: 720px) {
+  .admin-presets {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .admin-unit-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+

@@ -28,6 +28,11 @@ import {
 import {
   drawQuiz,
   getActiveQuizSet,
+  DEFAULT_ACTIVE_UNIT_IDS,
+  loadActiveUnitIds,
+  saveActiveUnitIds,
+  sanitizeUnitIds,
+  getQuizSetForUnits,
   QUIZ_BONUS_SCORE,
   QUIZ_BONUS_TIME,
   QUIZ_SPEED_BUFF_DURATION,
@@ -235,7 +240,7 @@ function createOrder(recipe, uid, opts = {}) {
   };
 }
 
-function createFreshWorld(settings, highScore) {
+function createFreshWorld(settings, highScore, activeUnitIds = DEFAULT_ACTIVE_UNIT_IDS) {
   const parsed = parseLayout(LAYOUT);
   const state = {
     phase: 'title', // 'title' | 'playing' | 'gameover'
@@ -258,6 +263,7 @@ function createFreshWorld(settings, highScore) {
       firstTryCorrect: 0,
       wrongAttempts: 0,
     },
+    activeUnitIds: sanitizeUnitIds(activeUnitIds),
     usedQuizIds: [],
     orders: [],
     nextOrderUid: 1,
@@ -381,7 +387,10 @@ export function createLocalStore(options = {}) {
   const persist = options.persist !== false;
   let settings = persist ? loadSettings() : { ...DEFAULT_SETTINGS };
   let highScore = persist ? loadHighScore() : 0;
-  let state = createFreshWorld(settings, highScore);
+  let activeUnitIds = persist
+    ? loadActiveUnitIds()
+    : sanitizeUnitIds(options.activeUnitIds || DEFAULT_ACTIVE_UNIT_IDS);
+  let state = createFreshWorld(settings, highScore, activeUnitIds);
 
   const listeners = new Set();
   const eventListeners = new Set();
@@ -420,9 +429,10 @@ export function createLocalStore(options = {}) {
   }
 
   function pickQuizForSession(explicitQuiz = null) {
+    const unitPoolSet = getQuizSetForUnits(state.activeUnitIds);
     const quiz = explicitQuiz || (options.drawQuizFn
       ? options.drawQuizFn(state.usedQuizIds)
-      : drawQuiz(state.usedQuizIds, getActiveQuizSet()));
+      : drawQuiz(state.usedQuizIds, unitPoolSet));
     if (quiz?.id) {
       state.usedQuizIds.push(quiz.id);
       if (state.usedQuizIds.length >= 40) {
@@ -456,7 +466,7 @@ export function createLocalStore(options = {}) {
   }
 
   function startNewGame() {
-    state = createFreshWorld(settings, highScore);
+    state = createFreshWorld(settings, highScore, activeUnitIds);
     state.phase = 'playing';
     state.paused = false;
     // Start with 2 starter/balanced orders so player can begin cooking right away while still having 1 open quiz slot
@@ -970,7 +980,7 @@ export function createLocalStore(options = {}) {
       }
 
       case 'RETURN_TO_TITLE': {
-        state = createFreshWorld(settings, highScore);
+        state = createFreshWorld(settings, highScore, activeUnitIds);
         notify();
         break;
       }
@@ -1177,6 +1187,16 @@ export function createLocalStore(options = {}) {
         settings = sanitizeSettings(next);
         state.settings = { ...settings };
         if (persist) safeWriteStorage(SETTINGS_KEY, settings);
+        notify();
+        break;
+      }
+
+      case 'SET_ACTIVE_UNITS': {
+        const nextIds = sanitizeUnitIds(payload.unitIds);
+        activeUnitIds = nextIds;
+        state.activeUnitIds = [...nextIds];
+        state.usedQuizIds = [];
+        if (persist) saveActiveUnitIds(nextIds);
         notify();
         break;
       }
@@ -1995,6 +2015,9 @@ export function createCloudStore(options = {}) {
 
   function syncPhaseFromMeta() {
     if (!roomMeta) return;
+    if (Array.isArray(roomMeta.activeUnitIds) && roomMeta.activeUnitIds.length > 0) {
+      state.activeUnitIds = sanitizeUnitIds(roomMeta.activeUnitIds);
+    }
     if (roomMeta.quizTrigger) state.settings.quizTrigger = roomMeta.quizTrigger;
     if (roomMeta.difficultyPreset && DIFFICULTY_PRESETS[roomMeta.difficultyPreset]) {
       const preset = DIFFICULTY_PRESETS[roomMeta.difficultyPreset];
@@ -2873,6 +2896,12 @@ export function createCloudStore(options = {}) {
         break;
       }
 
+      case 'SET_ACTIVE_UNITS': {
+        state.activeUnitIds = sanitizeUnitIds(payload.unitIds);
+        notify();
+        break;
+      }
+
       case 'PAUSE_GAME':
       case 'RESUME_GAME': {
         // Classroom games run on shared clock; modal opens locally without freezing teammates
@@ -3042,7 +3071,7 @@ export function createCloudStore(options = {}) {
     return localUid;
   }
 
-  async function createRoom({ teacherName = '선생님', groupCount = 4, maxPerGroup = 4, durationSec = 180, quizSet = null, quizTrigger = 'order', difficultyPreset = 'normal' } = {}) {
+  async function createRoom({ teacherName = '선생님', groupCount = 4, maxPerGroup = 4, durationSec = 180, quizSet = null, activeUnitIds = null, quizTrigger = 'order', difficultyPreset = 'normal' } = {}) {
     await connect();
     clearSubscriptions();
 
@@ -3056,7 +3085,8 @@ export function createCloudStore(options = {}) {
     const gc = clamp(Math.round(Number(groupCount) || 4), 1, 6);
     const mp = clamp(Math.round(Number(maxPerGroup) || 4), 2, 5);
     const dur = clamp(Math.round(Number(durationSec) || 180), 60, 600);
-    const qSet = quizSet || getActiveQuizSet();
+    const roomActiveUnitIds = sanitizeUnitIds(activeUnitIds || loadActiveUnitIds());
+    const qSet = quizSet || getQuizSetForUnits(roomActiveUnitIds) || getActiveQuizSet();
     const now = serverNow();
 
     const groups = {};
@@ -3073,6 +3103,7 @@ export function createCloudStore(options = {}) {
       groupCount: gc,
       maxPerGroup: mp,
       durationSec: dur,
+      activeUnitIds: roomActiveUnitIds,
       quizTrigger: ['order', 'serve', 'both'].includes(quizTrigger) ? quizTrigger : 'order',
       difficultyPreset: DIFFICULTY_PRESETS[difficultyPreset] ? difficultyPreset : 'normal',
       startAt: 0,

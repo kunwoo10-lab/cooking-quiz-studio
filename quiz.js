@@ -20,6 +20,19 @@ export const ACTIVE_SET_STORAGE_KEY = 'cqs_active_quiz_set_v2';
 export const SAMPLE_SET_ID = 'sample-general-10';
 export const QUIZ_SCHEMA_VERSION = 'cooking-quiz-studio/v2';
 
+export const ACTIVE_UNITS_STORAGE_KEY = 'cqs_active_unit_ids_v1';
+export const CUSTOM_UNITS_STORAGE_KEY = 'cqs_custom_units_v1';
+export const ADMIN_PIN_STORAGE_KEY = 'cqs_admin_pin_v1';
+export const DEFAULT_ADMIN_PIN = '1234';
+
+export const BUILTIN_UNIT_MANIFEST = [
+  { id: 'social_5_2_unit1', shortLabel: '1단원', unitNumber: 1, path: './data/quizzes/social_5_2_unit1.json' },
+  { id: 'social_5_2_unit2', shortLabel: '2단원', unitNumber: 2, path: './data/quizzes/social_5_2_unit2.json' },
+  { id: 'social_5_2_unit3', shortLabel: '3단원', unitNumber: 3, path: './data/quizzes/social_5_2_unit3.json' },
+];
+export const SOCIAL_UNIT_IDS = BUILTIN_UNIT_MANIFEST.map((u) => u.id);
+export const DEFAULT_ACTIVE_UNIT_IDS = [...SOCIAL_UNIT_IDS];
+
 const SAMPLE_QUESTIONS = [
   {
     id: 's01',
@@ -187,7 +200,7 @@ export function createEmptyQuestion(index = 1) {
 export function sanitizeQuestion(raw, fallbackIdx = 0) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const id = typeof src.id === 'string' && src.id.trim() ? src.id.trim() : generateId(`q${fallbackIdx + 1}`);
-  const category = typeof src.category === 'string' && src.category.trim() ? src.category.trim().slice(0, 20) : '일반';
+  const category = typeof src.category === 'string' && src.category.trim() ? src.category.trim().slice(0, 30) : '일반';
   const question = typeof src.question === 'string' ? src.question.trim().slice(0, 240) : '';
   const rawChoices = Array.isArray(src.choices) ? src.choices : [];
   const choices = [0, 1, 2, 3].map((i) => {
@@ -409,6 +422,31 @@ export function parseImportedQuizJson(jsonText) {
         title: parsed.title || '가져온 문제 세트',
         builtIn: false,
         questions: valid,
+      }),
+    };
+  }
+
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.units)) {
+    const mergedQuestions = [];
+    for (const unit of parsed.units) {
+      if (unit && typeof unit === 'object' && Array.isArray(unit.questions)) {
+        for (const q of unit.questions) {
+          if (q && typeof q === 'object' && typeof q.question === 'string' && q.question.trim()) {
+            mergedQuestions.push(q);
+          }
+        }
+      }
+    }
+    if (mergedQuestions.length === 0) {
+      return { ok: false, error: '단원 팩 JSON 파일 안에 유효한 문제가 없습니다.' };
+    }
+    return {
+      ok: true,
+      set: normalizeQuizSet({
+        id: generateId('imp'),
+        title: parsed.title || parsed.grade || '가져온 단원 통합 세트',
+        builtIn: false,
+        questions: mergedQuestions,
       }),
     };
   }
@@ -636,3 +674,370 @@ export async function resizeImageFileToDataUrl(file, maxW = 480, maxH = 320, qua
   }
   return dataUrl;
 }
+
+// =============================================================================
+// Unit-Based Quiz Registry (5-2 Social Studies JSON Loader) & Admin PIN Lock
+// =============================================================================
+
+const builtinUnitsMap = new Map();
+let builtinLoadPromise = null;
+
+function inferShortLabel(raw, meta = {}) {
+  if (typeof meta.shortLabel === 'string' && meta.shortLabel.trim()) return meta.shortLabel.trim();
+  if (typeof raw?.shortLabel === 'string' && raw.shortLabel.trim()) return raw.shortLabel.trim();
+  if (Number.isInteger(Number(raw?.unitNumber)) && Number(raw.unitNumber) > 0) {
+    return `${Number(raw.unitNumber)}단원`;
+  }
+  const title = typeof raw?.title === 'string' ? raw.title.trim() : '';
+  const unitMatch = title.match(/^(\d+\s*단원)/);
+  if (unitMatch) return unitMatch[1].replace(/\s+/g, '');
+  return title ? title.slice(0, 14) : '단원';
+}
+
+export function normalizeUnit(raw, meta = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const id = String(meta.id || src.unitId || src.id || generateId('unit')).trim();
+  const unitNumber = Number.isInteger(Number(meta.unitNumber ?? src.unitNumber))
+    ? Number(meta.unitNumber ?? src.unitNumber)
+    : null;
+  const title = typeof src.title === 'string' && src.title.trim()
+    ? src.title.trim().slice(0, 80)
+    : (unitNumber ? `${unitNumber}단원` : '추가 단원');
+  const shortLabel = inferShortLabel(src, meta);
+  const rawQuestions = Array.isArray(src.questions) ? src.questions : [];
+  const questions = rawQuestions
+    .filter((q) => q && typeof q === 'object' && typeof q.question === 'string' && q.question.trim())
+    .map((q, idx) => sanitizeQuestion(q, idx));
+
+  return {
+    id,
+    shortLabel,
+    title,
+    subject: typeof src.subject === 'string' ? src.subject.trim() : '일반',
+    grade: typeof src.grade === 'string' ? src.grade.trim() : '',
+    unitNumber,
+    builtIn: Boolean(meta.builtIn ?? src.builtIn),
+    custom: Boolean(meta.custom ?? src.custom),
+    questions,
+  };
+}
+
+/**
+ * Load built-in unit JSON files from `./data/quizzes/`.
+ * Works in both browsers (fetch) and Node ESM (fs/promises) for tests.
+ */
+export function initQuizUnits({ force = false } = {}) {
+  if (builtinLoadPromise && !force) {
+    return builtinLoadPromise;
+  }
+
+  builtinLoadPromise = (async () => {
+    const isBrowserFetch = typeof window !== 'undefined' && typeof fetch === 'function';
+    let nodeFs = null;
+    if (!isBrowserFetch && typeof process !== 'undefined' && process.versions?.node) {
+      nodeFs = await import('node:fs/promises');
+    }
+
+    const loaded = [];
+    for (const item of BUILTIN_UNIT_MANIFEST) {
+      try {
+        const url = new URL(item.path, import.meta.url);
+        let rawJson = null;
+        if (isBrowserFetch) {
+          const res = await fetch(url, { cache: 'no-cache' });
+          if (res.ok) rawJson = await res.json();
+        } else if (nodeFs) {
+          const text = await nodeFs.readFile(url, 'utf8');
+          rawJson = JSON.parse(text);
+        }
+        if (rawJson && Array.isArray(rawJson.questions) && rawJson.questions.length > 0) {
+          const unit = normalizeUnit(rawJson, {
+            id: item.id,
+            shortLabel: item.shortLabel,
+            unitNumber: item.unitNumber,
+            builtIn: true,
+            custom: false,
+          });
+          if (unit.questions.length > 0) {
+            builtinUnitsMap.set(unit.id, unit);
+            loaded.push(unit);
+          }
+        }
+      } catch {
+        // Keep app running gracefully if an optional static unit JSON fails to fetch
+      }
+    }
+    return loaded;
+  })();
+
+  return builtinLoadPromise;
+}
+
+export function loadCustomUnits() {
+  const raw = safeReadStorage(CUSTOM_UNITS_STORAGE_KEY, []);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((u) => u && typeof u === 'object' && Array.isArray(u.questions) && u.questions.length > 0)
+    .map((u) => normalizeUnit(u, { builtIn: false, custom: true }))
+    .filter((u) => u.questions.length > 0);
+}
+
+export function saveCustomUnits(units) {
+  const sanitized = (Array.isArray(units) ? units : [])
+    .map((u) => normalizeUnit(u, { builtIn: false, custom: true }))
+    .filter((u) => u.questions.length > 0);
+  return safeWriteStorage(CUSTOM_UNITS_STORAGE_KEY, sanitized);
+}
+
+export function addCustomUnits(newUnits) {
+  const incoming = (Array.isArray(newUnits) ? newUnits : [])
+    .map((u) => normalizeUnit(u, { builtIn: false, custom: true }))
+    .filter((u) => u.questions.length > 0);
+  if (incoming.length === 0) {
+    return { ok: false, error: '추가할 유효한 단원 문제가 없습니다.', units: loadCustomUnits(), addedIds: [] };
+  }
+
+  const current = loadCustomUnits();
+  const byId = new Map(current.map((u) => [u.id, u]));
+  const addedIds = [];
+  for (const unit of incoming) {
+    // Avoid colliding with built-in manifest IDs
+    const finalId = builtinUnitsMap.has(unit.id) || unit.id === SAMPLE_SET_ID
+      ? generateId('custom-unit')
+      : unit.id;
+    const savedUnit = { ...unit, id: finalId, builtIn: false, custom: true };
+    byId.set(finalId, savedUnit);
+    addedIds.push(finalId);
+  }
+  const merged = Array.from(byId.values());
+  const writeRes = saveCustomUnits(merged);
+  if (!writeRes.ok) {
+    return { ok: false, error: writeRes.error, units: current, addedIds: [] };
+  }
+  return { ok: true, units: merged, addedIds };
+}
+
+export function removeCustomUnit(unitId) {
+  const filtered = loadCustomUnits().filter((u) => u.id !== unitId);
+  const writeRes = saveCustomUnits(filtered);
+  return { ok: writeRes.ok, error: writeRes.error, units: filtered };
+}
+
+/**
+ * Parse a JSON file imported from the Teacher Admin Panel.
+ * Supports:
+ * - Multi-unit pack: { units: [ { unitId, title, questions }, ... ] }
+ * - Single unit: { unitId, title, questions }
+ * - Studio set: { title, questions }
+ * - Raw question array: [ { question, choices, answerIndex, ... }, ... ]
+ */
+export function parseImportedUnitJson(jsonText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return { ok: false, units: [], error: '올바른 JSON 파일 형식이 아닙니다.' };
+  }
+
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.units)) {
+    const units = parsed.units
+      .filter((u) => u && typeof u === 'object' && Array.isArray(u.questions))
+      .map((u) => normalizeUnit(u, { builtIn: false, custom: true }))
+      .filter((u) => u.questions.length > 0);
+    if (units.length === 0) {
+      return { ok: false, units: [], error: '단원 팩 안에 유효한 문제가 없습니다.' };
+    }
+    return { ok: true, units };
+  }
+
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.questions)) {
+    const unit = normalizeUnit(parsed, { builtIn: false, custom: true });
+    if (unit.questions.length === 0) {
+      return { ok: false, units: [], error: 'JSON 파일 안에 유효한 문제가 없습니다.' };
+    }
+    return { ok: true, units: [unit] };
+  }
+
+  if (Array.isArray(parsed)) {
+    const unit = normalizeUnit({
+      id: generateId('custom-unit'),
+      title: '추가된 단원 퀴즈',
+      shortLabel: '추가 단원',
+      questions: parsed,
+    }, { builtIn: false, custom: true });
+    if (unit.questions.length === 0) {
+      return { ok: false, units: [], error: '가져올 수 있는 유효한 문제가 없습니다.' };
+    }
+    return { ok: true, units: [unit] };
+  }
+
+  return { ok: false, units: [], error: '지원하지 않는 JSON 형식입니다. ({ unitId, title, questions } 또는 { units } 형식 필요)' };
+}
+
+/**
+ * Returns the full catalog of selectable units:
+ * 1) Built-in 5-2 Social Studies units (1~3단원)
+ * 2) Built-in legacy general/cooking sample quiz
+ * 3) Custom imported unit JSON files
+ * 4) Custom sets created inside Question Studio
+ */
+export function getAllQuizUnits() {
+  const list = [];
+
+  for (const item of BUILTIN_UNIT_MANIFEST) {
+    const loaded = builtinUnitsMap.get(item.id);
+    if (loaded) list.push(loaded);
+  }
+
+  const lib = loadQuizLibrary();
+  const sampleSet = lib.sets.find((s) => s.id === SAMPLE_SET_ID) || cloneSampleSet();
+  list.push({
+    id: SAMPLE_SET_ID,
+    shortLabel: '기존 퀴즈(요리·상식)',
+    title: sampleSet.title || '기존 샘플 · 일반 상식 & 기초 퀴즈',
+    subject: '기초·요리',
+    grade: '',
+    unitNumber: null,
+    builtIn: true,
+    custom: false,
+    questions: sampleSet.questions.map((q, idx) => sanitizeQuestion(q, idx)),
+  });
+
+  for (const cu of loadCustomUnits()) {
+    if (!list.some((u) => u.id === cu.id)) {
+      list.push(cu);
+    }
+  }
+
+  for (const s of lib.sets) {
+    if (s.id === SAMPLE_SET_ID || list.some((u) => u.id === s.id)) continue;
+    list.push({
+      id: s.id,
+      shortLabel: (s.title || '스튜디오 세트').slice(0, 14),
+      title: s.title || '스튜디오 문제 세트',
+      subject: '스튜디오',
+      grade: '',
+      unitNumber: null,
+      builtIn: false,
+      custom: false,
+      fromStudio: true,
+      questions: s.questions.map((q, idx) => sanitizeQuestion(q, idx)),
+    });
+  }
+
+  return list;
+}
+
+export function sanitizeUnitIds(unitIds) {
+  if (!Array.isArray(unitIds)) return [...DEFAULT_ACTIVE_UNIT_IDS];
+  const unique = [];
+  for (const id of unitIds) {
+    if (typeof id !== 'string') continue;
+    const clean = id.trim();
+    if (clean && !unique.includes(clean)) unique.push(clean);
+  }
+  return unique.length > 0 ? unique : [...DEFAULT_ACTIVE_UNIT_IDS];
+}
+
+export function loadActiveUnitIds() {
+  const saved = safeReadStorage(ACTIVE_UNITS_STORAGE_KEY, null);
+  return sanitizeUnitIds(saved);
+}
+
+export function saveActiveUnitIds(unitIds) {
+  const clean = sanitizeUnitIds(unitIds);
+  const res = safeWriteStorage(ACTIVE_UNITS_STORAGE_KEY, clean);
+  return { ...res, unitIds: clean };
+}
+
+export function formatActiveUnitsBadge(unitIds) {
+  const ids = sanitizeUnitIds(unitIds);
+  const socialSelected = SOCIAL_UNIT_IDS.filter((sid) => ids.includes(sid));
+  if (socialSelected.length === SOCIAL_UNIT_IDS.length && ids.length === SOCIAL_UNIT_IDS.length) {
+    return '1~3단원 전체(혼합)';
+  }
+  if (socialSelected.length === ids.length && socialSelected.length > 0) {
+    if (socialSelected.length === 1) {
+      const m = BUILTIN_UNIT_MANIFEST.find((item) => item.id === socialSelected[0]);
+      return m ? m.shortLabel : socialSelected[0];
+    }
+    const nums = socialSelected
+      .map((sid) => BUILTIN_UNIT_MANIFEST.find((item) => item.id === sid)?.unitNumber)
+      .filter(Boolean)
+      .sort((a, b) => a - b);
+    return `${nums.join('·')}단원`;
+  }
+
+  const allUnits = getAllQuizUnits();
+  const unitMap = new Map(allUnits.map((u) => [u.id, u]));
+  const labels = ids.map((id) => {
+    const found = unitMap.get(id);
+    if (found) return found.shortLabel;
+    const m = BUILTIN_UNIT_MANIFEST.find((item) => item.id === id);
+    if (m) return m.shortLabel;
+    if (id === SAMPLE_SET_ID) return '기존 퀴즈(요리·상식)';
+    return id;
+  });
+  return labels.join(' · ');
+}
+
+export function getQuizSetForUnits(unitIds) {
+  const ids = sanitizeUnitIds(unitIds);
+  const allUnits = getAllQuizUnits();
+  const unitMap = new Map(allUnits.map((u) => [u.id, u]));
+
+  const seenQuestionIds = new Set();
+  const mergedQuestions = [];
+  for (const id of ids) {
+    const unit = unitMap.get(id);
+    if (!unit || !Array.isArray(unit.questions)) continue;
+    for (const q of unit.questions) {
+      if (!q || seenQuestionIds.has(q.id)) continue;
+      seenQuestionIds.add(q.id);
+      mergedQuestions.push(sanitizeQuestion(q, mergedQuestions.length));
+    }
+  }
+
+  const shortBadge = formatActiveUnitsBadge(ids);
+  if (mergedQuestions.length === 0) {
+    const fallback = getActiveQuizSet();
+    return {
+      id: fallback.id,
+      unitIds: ids,
+      title: fallback.title,
+      shortBadge,
+      questions: fallback.questions,
+    };
+  }
+
+  return {
+    id: `units:${ids.join(',')}`,
+    unitIds: ids,
+    title: shortBadge,
+    shortBadge,
+    questions: mergedQuestions,
+  };
+}
+
+// Admin 4-digit PIN Lock helpers (client-side classroom guard against accidental student changes)
+export function getAdminPin() {
+  const stored = safeReadStorage(ADMIN_PIN_STORAGE_KEY, null);
+  if (typeof stored === 'string' && /^\d{4}$/.test(stored)) {
+    return stored;
+  }
+  return DEFAULT_ADMIN_PIN;
+}
+
+export function saveAdminPin(pin) {
+  const clean = String(pin ?? '').trim();
+  if (!/^\d{4}$/.test(clean)) {
+    return { ok: false, error: 'PIN 번호는 숫자 4자리로 입력해 주세요.' };
+  }
+  const res = safeWriteStorage(ADMIN_PIN_STORAGE_KEY, clean);
+  return res.ok ? { ok: true } : { ok: false, error: res.error };
+}
+
+export function verifyAdminPin(pin) {
+  return String(pin ?? '').trim() === getAdminPin();
+}
+

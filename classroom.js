@@ -15,7 +15,15 @@
 
 import qrcode from './vendor/qrcode.js';
 import { FIREBASE_CONFIG, isFirebaseConfigured } from './firebase-config.js';
-import { loadQuizLibrary, getActiveQuizSet } from './quiz.js';
+import {
+  loadQuizLibrary,
+  getActiveQuizSet,
+  getAllQuizUnits,
+  getQuizSetForUnits,
+  loadActiveUnitIds,
+  formatActiveUnitsBadge,
+  SOCIAL_UNIT_IDS,
+} from './quiz.js';
 import {
   createCloudStore,
   createFirebaseRtdbBackend,
@@ -166,16 +174,33 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   }
 
   function populateQuizSets() {
-    const lib = loadQuizLibrary();
-    const active = getActiveQuizSet(lib);
+    const activeIds = loadActiveUnitIds();
+    const activeSet = getQuizSetForUnits(activeIds);
+    const units = getAllQuizUnits();
     quizSetSelect.innerHTML = '';
-    for (const s of lib.sets) {
+
+    const activeOpt = document.createElement('option');
+    activeOpt.value = '__active__';
+    activeOpt.textContent = `현재 확정 단원 · ${formatActiveUnitsBadge(activeIds)} (${activeSet.questions.length}문항)`;
+    activeOpt.selected = true;
+    quizSetSelect.appendChild(activeOpt);
+
+    const hasAllSocial = SOCIAL_UNIT_IDS.every((id) => units.some((u) => u.id === id));
+    if (hasAllSocial) {
+      const socialSet = getQuizSetForUnits(SOCIAL_UNIT_IDS);
+      const socialOpt = document.createElement('option');
+      socialOpt.value = '__social_all__';
+      socialOpt.textContent = `5-2 사회 1~3단원 전체(혼합) (${socialSet.questions.length}문항)`;
+      quizSetSelect.appendChild(socialOpt);
+    }
+
+    for (const u of units) {
       const opt = document.createElement('option');
-      opt.value = s.id;
-      opt.textContent = `${s.title} (${s.questions.length}문항)`;
-      if (s.id === active.id) opt.selected = true;
+      opt.value = `unit:${u.id}`;
+      opt.textContent = `${u.shortLabel} · ${u.title} (${u.questions.length}문항)`;
       quizSetSelect.appendChild(opt);
     }
+
     const curSettings = getCurrentSettings ? getCurrentSettings() : {};
     if (curSettings.quizTrigger) triggerSelect.value = curSettings.quizTrigger;
     if (curSettings.difficultyPreset && ['easy', 'normal', 'hard'].includes(curSettings.difficultyPreset)) {
@@ -473,8 +498,22 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     try {
       setStatus(useDemo ? '로컬 데모 학급방을 준비하는 중...' : 'Firebase 학급방을 생성하는 중...', 'info');
       const instance = initCloudInstance(useDemo);
-      const lib = loadQuizLibrary();
-      const chosenSet = lib.sets.find((s) => s.id === quizSetSelect.value) || getActiveQuizSet(lib);
+      const choice = quizSetSelect.value;
+      let roomActiveUnitIds = loadActiveUnitIds();
+      let chosenSet = null;
+      if (choice === '__social_all__') {
+        roomActiveUnitIds = [...SOCIAL_UNIT_IDS];
+        chosenSet = getQuizSetForUnits(roomActiveUnitIds);
+      } else if (choice && choice.startsWith('unit:')) {
+        roomActiveUnitIds = [choice.slice(5)];
+        chosenSet = getQuizSetForUnits(roomActiveUnitIds);
+      } else {
+        chosenSet = getQuizSetForUnits(roomActiveUnitIds);
+      }
+      if (!chosenSet || !Array.isArray(chosenSet.questions) || chosenSet.questions.length === 0) {
+        const lib = loadQuizLibrary();
+        chosenSet = getActiveQuizSet(lib);
+      }
 
       const res = await instance.createRoom({
         teacherName: teacherNameInput.value.trim() || '선생님',
@@ -482,6 +521,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
         maxPerGroup: Number(maxPerGroupSelect.value),
         durationSec: Number(durationSelect.value),
         quizSet: chosenSet,
+        activeUnitIds: roomActiveUnitIds,
         quizTrigger: triggerSelect.value,
         difficultyPreset: presetSelect.value,
       });

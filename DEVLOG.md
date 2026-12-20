@@ -1,5 +1,23 @@
 # DEVLOG — Cooking Quiz Studio (쿠킹 퀴즈 스튜디오)
 
+## v4.1.0 업데이트 — 5학년 2학기 사회 단원별 퀴즈 & 교사 관리자 PIN 잠금 (`main`)
+
+- **목표**: 첨부된 2022 개정 초등 5학년 2학기 사회 1~3단원 문제를 `data/quizzes/` JSON으로 분리 연동하고, 교사만 4자리 PIN으로 단원을 선택·확정·잠금할 수 있는 관리자 패널 추가 (기존 요리·상식 퀴즈도 선택 옵션으로 유지)
+- **추가/변경 파일**:
+  - `data/quizzes/social_5_2_unit1.json`, `social_5_2_unit2.json`, `social_5_2_unit3.json`: 단원별 15문항씩 총 45문항 분리 저장 (`{ id, category, question, choices, answerIndex, explanation }` 형식 유지).
+  - `quiz.js`: `BUILTIN_UNIT_MANIFEST`, `SOCIAL_UNIT_IDS`, `initQuizUnits()`(브라우저 `fetch` / Node `fs/promises` 겸용), `parseImportedUnitJson()`(단일 단원·통합 팩·스튜디오 세트·배열 지원), `getAllQuizUnits()`(기존 10문항 샘플 `기존 퀴즈(요리·상식)` 유지), `getQuizSetForUnits()`, `formatActiveUnitsBadge()`, `loadActiveUnitIds()`/`saveActiveUnitIds()`, 관리자 4자리 PIN 헬퍼(`getAdminPin`, `saveAdminPin`, `verifyAdminPin`, 기본값 `1234`), `sanitizeQuestion` 카테고리 길이 상한 30자로 확대.
+  - `store.js`: `state.activeUnitIds` 추가, `SET_ACTIVE_UNITS` 액션(`localStorage` 저장 및 `usedQuizIds` 초기화), `createCloudStore`의 `meta.activeUnitIds` 저장 및 학생 기기 동기화.
+  - `classroom.js`: 방 생성 퀴즈 드롭다운에 `현재 확정 단원`, `5-2 사회 1~3단원 전체(혼합)`, 개별 단원 옵션 연결 및 `activeUnitIds` 전달.
+  - `admin.js`: `#adminPinModal`(숫자 키패드 + 키보드 입력, 닫힘/확정 시 즉시 재잠금)과 `#adminPanelModal`(빠른 선택 `1단원`/`2단원`/`3단원`/`1~3단원 전체(혼합)`, 복수 단원 체크리스트, 새 단원 JSON 추가/삭제, 문제 스튜디오 열기, PIN 변경, 확정 및 저장).
+  - `index.html`, `style.css`, `game.js`, `version.json` (`4.1.0`): 학생 화면의 단원 배지를 읽기 전용(`🔒 출제 단원: ...`)으로 잠그고, 모든 PIN 키패드(`54px`)·단원 프리셋(`48px`)·체크 버튼(`48px`)·관리자 버튼(`48px`)을 S6 Lite 터치 기준 ≥48px로 구현.
+  - **초기화 버그 수정 (`game.js`)**: `createQuizStudio`가 초기화 중 동기 호출하는 `onLibraryChange`에서 `admin` TDZ `ReferenceError`가 발생하던 문제를 `let admin = null;` 선선언 및 `admin?.refresh()` 가드로 해결.
+- **검증 결과**:
+  - `node --check`: 전체 JS 모듈 11개 통과.
+  - Node ESM 테스트: `STEP5_ALL_CHECKS_PASSED { builtinUnits: 3, totalSocialQ: 45, u2Checked: 6, roomCode: 'JNG4BP', roomActiveUnits: [ 'social_5_2_unit3' ], version: '4.1.0' }`.
+  - 브라우저 검증(`1000×600`, `http://localhost:8769/?cachebust=1`, 콘솔 오류 **0건**): 타이틀 읽기 전용 `1~3단원 전체(혼합) (45문항)` 확인 → PIN 키패드 `54px`·오답 `9999` 차단·`1234` 해제 → 프리셋 `198×48px`·단원 카드 `383×48px` 확인 → `1단원` 확정·재잠금 및 설정창(`출제 단원: 1단원 (15문항)`) 확인 → `Q` 퀴즈(`1단원 · 고조선`, 4지선다 `388×70px`) 정상 출제.
+
+---
+
 ## 4단계 완료 요약 (`feat/step-4`)
 
 - **브랜치**: `feat/step-4` (`main` `c4aaedb`에서 분기, `feat/step-3` 병합 포함)

@@ -152,16 +152,23 @@
     <!-- Title Screen -->
     <section id="title-screen" class="overlay-screen" role="dialog" aria-labelledby="title-heading">
       <div class="title-card">
-        <div class="brand-tag">STEP 4 · 3D 주방 &amp; Firebase 모둠 협동 학급방</div>
+        <div class="title-card-top">
+          <div class="brand-tag">5-2 사회 단원별 퀴즈 &amp; 모둠 협동 주방</div>
+          <button id="btn-admin-title" type="button" class="admin-trigger-btn" aria-label="관리자(교사) 인증">
+            <span aria-hidden="true">🔒</span>
+            <span>관리자(교사)</span>
+          </button>
+        </div>
         <h1 id="title-heading">쿠킹 퀴즈 스튜디오</h1>
         <p class="title-desc">
           혼자 연습하거나 <strong>학급방</strong>에서 모둠 친구들과 실시간 협동 요리를 즐기세요.<br />
-          선생님이 만든 <strong>문제 세트</strong>를 연결하고 결과 CSV까지 한 번에 받을 수 있습니다!
+          선생님이 확정한 <strong>출제 단원 퀴즈</strong>를 풀며 주방을 운영합니다!
         </p>
 
-        <div id="title-active-set" class="active-set-chip" aria-live="polite">
-          <span>현재 문제 세트</span>
-          <strong id="title-active-set-name">기본 샘플 · 일반 상식 &amp; 기초 퀴즈 (10문항)</strong>
+        <div id="title-active-set" class="active-set-chip unit-lock-badge" aria-live="polite" title="관리자(교사)만 변경할 수 있습니다">
+          <span aria-hidden="true">🔒</span>
+          <span>출제 단원:</span>
+          <strong id="title-active-set-name">1~3단원 전체(혼합) (45문항)</strong>
         </div>
 
         <div class="loop-strip" aria-label="요리 진행 순서">
@@ -189,7 +196,6 @@
         <div class="title-actions">
           <button id="btn-start" type="button" class="primary-btn">1인 영업 시작</button>
           <button id="btn-open-classroom" type="button" class="coop-btn">학급방 (모둠 협동)</button>
-          <button id="btn-open-studio" type="button" class="accent-btn">문제 스튜디오</button>
           <button id="btn-how-to" type="button" class="secondary-btn">설정 &amp; 레시피</button>
         </div>
 
@@ -257,7 +263,13 @@
             <button id="tab-settings-main" type="button" class="tab-btn active" role="tab" aria-selected="true">게임 · 난이도</button>
             <button id="tab-settings-recipes" type="button" class="tab-btn" role="tab" aria-selected="false">레시피 가이드</button>
           </div>
-          <button id="btn-settings-close" type="button" class="primary-btn compact-btn">닫기</button>
+          <div class="settings-head-actions">
+            <button id="btn-admin-settings" type="button" class="admin-trigger-btn" aria-label="관리자(교사) 인증">
+              <span aria-hidden="true">🔒</span>
+              <span>관리자</span>
+            </button>
+            <button id="btn-settings-close" type="button" class="primary-btn compact-btn">닫기</button>
+          </div>
         </div>
 
         <div id="settings-panel-main" class="settings-panel">
@@ -309,10 +321,10 @@
 
             <div class="setting-row compact-row">
               <div>
-                <strong>현재 문제 세트</strong>
-                <span id="settings-active-set-desc" class="setting-desc">기본 샘플 (10문항)</span>
+                <strong>🔒 출제 단원 (교사 잠금)</strong>
+                <span id="settings-active-set-desc" class="setting-desc">출제 단원: 1~3단원 전체(혼합) (45문항)</span>
               </div>
-              <button id="btn-settings-studio" type="button" class="accent-btn compact-btn">문제 스튜디오 열기</button>
+              <button id="btn-settings-admin" type="button" class="accent-btn compact-btn">관리자(교사) 인증</button>
             </div>
 
             <div class="setting-row preset-row">
@@ -737,6 +749,97 @@
             <tbody id="mon-students-body"></tbody>
           </table>
         </div>
+      </div>
+    </section>
+
+    <!-- Admin 4-digit PIN Gate Modal (Teacher Lock) -->
+    <section id="adminPinModal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="admin-pin-title">
+      <div class="modal-card pin-card">
+        <div class="modal-header">
+          <h2 id="admin-pin-title">🔒 관리자(교사) 인증</h2>
+          <button id="btn-admin-pin-cancel" type="button" class="secondary-btn compact-btn">취소</button>
+        </div>
+        <p class="pin-desc">출제 단원을 변경하려면 4자리 PIN을 입력해 주세요. (기본값: 1234)</p>
+        <div id="admin-pin-dots" class="pin-dots" aria-label="PIN 입력 상태">
+          <span class="pin-dot"></span>
+          <span class="pin-dot"></span>
+          <span class="pin-dot"></span>
+          <span class="pin-dot"></span>
+        </div>
+        <p id="admin-pin-error" class="pin-error hidden" role="alert" aria-live="assertive"></p>
+        <div class="pin-keypad" role="group" aria-label="숫자 키패드">
+          <button type="button" class="pin-key" data-key="1">1</button>
+          <button type="button" class="pin-key" data-key="2">2</button>
+          <button type="button" class="pin-key" data-key="3">3</button>
+          <button type="button" class="pin-key" data-key="4">4</button>
+          <button type="button" class="pin-key" data-key="5">5</button>
+          <button type="button" class="pin-key" data-key="6">6</button>
+          <button type="button" class="pin-key" data-key="7">7</button>
+          <button type="button" class="pin-key" data-key="8">8</button>
+          <button type="button" class="pin-key" data-key="9">9</button>
+          <button type="button" class="pin-key pin-key-util" data-key="clear">초기화</button>
+          <button type="button" class="pin-key" data-key="0">0</button>
+          <button type="button" class="pin-key pin-key-util" data-key="back" aria-label="한 글자 지우기">⌫</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Teacher Admin Panel Modal (Unit Selection, JSON Import, Studio & PIN Change) -->
+    <section id="adminPanelModal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="admin-panel-title">
+      <div class="modal-card admin-card">
+        <header class="modal-header">
+          <div class="admin-head-left">
+            <h2 id="admin-panel-title">관리자(교사) 단원 설정</h2>
+            <span class="chip chip-ok">PIN 인증됨</span>
+          </div>
+          <button id="btn-admin-panel-close" type="button" class="secondary-btn admin-tool-btn">닫기(잠금)</button>
+        </header>
+
+        <div class="admin-section">
+          <div class="admin-section-head">
+            <strong>빠른 단원 선택 (5학년 2학기 사회)</strong>
+            <span id="admin-selected-summary" class="admin-selected-summary">선택 중: 1~3단원 전체(혼합) (45문항)</span>
+          </div>
+          <div class="admin-presets" role="group" aria-label="단원 빠른 선택">
+            <button type="button" class="admin-preset-btn" data-preset="social_5_2_unit1">1단원</button>
+            <button type="button" class="admin-preset-btn" data-preset="social_5_2_unit2">2단원</button>
+            <button type="button" class="admin-preset-btn" data-preset="social_5_2_unit3">3단원</button>
+            <button type="button" class="admin-preset-btn" data-preset="all">1~3단원 전체(혼합)</button>
+          </div>
+        </div>
+
+        <div class="admin-section">
+          <div class="admin-section-head">
+            <strong>출제 단원 복수 선택 (체크해서 혼합 출제 가능)</strong>
+            <span class="setting-desc">기존 요리·상식 퀴즈 및 추가 단원도 함께 선택할 수 있습니다</span>
+          </div>
+          <div id="admin-unit-grid" class="admin-unit-grid"></div>
+        </div>
+
+        <div class="admin-tools-row">
+          <button id="btn-admin-import-json" type="button" class="accent-btn admin-tool-btn">새 단원 JSON 불러오기</button>
+          <input id="admin-json-file" type="file" accept=".json,application/json" class="hidden" />
+          <button id="btn-admin-open-studio" type="button" class="secondary-btn admin-tool-btn">문제 스튜디오 편집기 열기</button>
+        </div>
+
+        <div class="admin-pin-box">
+          <div>
+            <strong>관리자 PIN 변경</strong>
+            <span class="setting-desc">숫자 4자리 (기본값 1234)</span>
+          </div>
+          <div class="admin-pin-inputs">
+            <input id="admin-pin-new" type="password" inputmode="numeric" maxlength="4" placeholder="새 PIN" aria-label="새 4자리 PIN" />
+            <input id="admin-pin-confirm" type="password" inputmode="numeric" maxlength="4" placeholder="확인" aria-label="새 PIN 확인" />
+            <button id="btn-admin-pin-save" type="button" class="coop-btn admin-tool-btn">PIN 변경</button>
+          </div>
+        </div>
+
+        <footer class="admin-footer">
+          <div id="admin-status" class="admin-status tone-muted" role="status" aria-live="polite">
+            출제할 단원을 선택한 뒤 [선택한 단원 확정 및 저장]을 눌러 주세요.
+          </div>
+          <button id="btn-admin-confirm" type="button" class="primary-btn admin-confirm-btn">선택한 단원 확정 및 저장</button>
+        </footer>
       </div>
     </section>
   </main>

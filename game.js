@@ -11,9 +11,12 @@
 
 import { RECIPES, getItemDisplayName, getActionHint } from './kitchen.js';
 import {
-  getActiveQuizSet,
   isSafeImageSrc,
   extractQuizTokenFromLocation,
+  initQuizUnits,
+  getQuizSetForUnits,
+  formatActiveUnitsBadge,
+  loadActiveUnitIds,
 } from './quiz.js';
 import {
   localStore,
@@ -25,6 +28,7 @@ import {
 import { createRenderer2D } from './render2d.js';
 import { createRenderer3D } from './render3d.js';
 import { createQuizStudio } from './studio.js';
+import { createAdminController } from './admin.js';
 import {
   createClassroomController,
   extractRoomCodeFromLocation,
@@ -79,6 +83,7 @@ const titleActiveSetName = document.getElementById('title-active-set-name');
 const btnStart = document.getElementById('btn-start');
 const btnOpenClassroom = document.getElementById('btn-open-classroom');
 const btnOpenStudio = document.getElementById('btn-open-studio');
+const btnAdminTitle = document.getElementById('btn-admin-title');
 const btnHowTo = document.getElementById('btn-how-to');
 
 // #questionOverlay references
@@ -102,6 +107,7 @@ const btnQuizContinue = document.getElementById('btn-quiz-continue');
 // Settings modal references
 const settingsModal = document.getElementById('settings-modal');
 const btnSettingsClose = document.getElementById('btn-settings-close');
+const btnAdminSettings = document.getElementById('btn-admin-settings');
 const tabSettingsMain = document.getElementById('tab-settings-main');
 const tabSettingsRecipes = document.getElementById('tab-settings-recipes');
 const settingsPanelMain = document.getElementById('settings-panel-main');
@@ -119,6 +125,7 @@ const renderQualityBtns = [
 ];
 const settingsActiveSetDesc = document.getElementById('settings-active-set-desc');
 const btnSettingsStudio = document.getElementById('btn-settings-studio');
+const btnSettingsAdmin = document.getElementById('btn-settings-admin');
 const quizTriggerBtns = [
   document.getElementById('quiz-trigger-order'),
   document.getElementById('quiz-trigger-serve'),
@@ -170,11 +177,13 @@ let exitOpen = false;
 let lastFrameTime = performance.now();
 let lastHudTick = 0;
 
-function updateActiveSetLabels(activeSet) {
-  const set = activeSet || getActiveQuizSet();
-  const label = `${set.title} (${set.questions.length}문항)`;
+function updateActiveSetLabels() {
+  const unitIds = store.getState()?.activeUnitIds || loadActiveUnitIds();
+  const merged = getQuizSetForUnits(unitIds);
+  const badge = formatActiveUnitsBadge(unitIds);
+  const label = `${badge} (${merged.questions.length}문항)`;
   if (titleActiveSetName) titleActiveSetName.textContent = label;
-  if (settingsActiveSetDesc) settingsActiveSetDesc.textContent = label;
+  if (settingsActiveSetDesc) settingsActiveSetDesc.textContent = `출제 단원: ${label}`;
 }
 
 // Temporary local toast fallback when a shared URL imports on the title screen
@@ -199,13 +208,37 @@ function showNotice(text, tone = 'info') {
   }
 }
 
-// Question Studio instance
+let admin = null;
+
+// Question Studio instance (launched from Admin Panel)
 const studio = createQuizStudio({
-  onLibraryChange(_lib, activeSet) {
-    updateActiveSetLabels(activeSet);
+  onLibraryChange() {
+    updateActiveSetLabels();
+    admin?.refresh();
   },
   onClose() {
-    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen()) {
+    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen() && !admin?.isOpen()) {
+      store.dispatch({ type: 'RESUME_GAME' });
+    }
+  },
+  showNotice,
+});
+
+// Teacher Admin PIN Gate & Unit Selector Panel controller
+admin = createAdminController({
+  getCurrentUnitIds() {
+    return store.getState()?.activeUnitIds || loadActiveUnitIds();
+  },
+  onConfirmUnits(unitIds) {
+    store.dispatch({ type: 'SET_ACTIVE_UNITS', payload: { unitIds } });
+    updateActiveSetLabels();
+  },
+  onOpenStudio() {
+    resetAllInputs();
+    studio.open();
+  },
+  onClose() {
+    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen() && !studio.isOpen()) {
       store.dispatch({ type: 'RESUME_GAME' });
     }
   },
@@ -751,11 +784,26 @@ function submitQuizChoice(index) {
 }
 
 // Modal & top utility button handlers
+function openAdminFromUi() {
+  ensureAudio();
+  resetAllInputs();
+  studio.close();
+  if (settingsOpen) {
+    settingsOpen = false;
+    syncSettingsModal(store.getState());
+  }
+  if (store.getState().phase === 'playing') {
+    store.dispatch({ type: 'PAUSE_GAME' });
+  }
+  admin.openPinGate();
+}
+
 btnStart.addEventListener('click', () => {
   ensureAudio();
   settingsOpen = false;
   exitOpen = false;
   studio.close();
+  admin.close({ notifyClose: false });
   classroom.close();
   if (store !== localStore) {
     attachStore(localStore);
@@ -768,22 +816,32 @@ if (btnOpenClassroom) {
     ensureAudio();
     resetAllInputs();
     studio.close();
+    admin.close({ notifyClose: false });
     classroom.open('teacher');
   });
 }
 
-btnOpenStudio.addEventListener('click', () => {
-  ensureAudio();
-  resetAllInputs();
-  studio.open();
-});
+if (btnOpenStudio) {
+  btnOpenStudio.addEventListener('click', () => {
+    openAdminFromUi();
+  });
+}
 
-btnSettingsStudio.addEventListener('click', () => {
-  ensureAudio();
-  settingsOpen = false;
-  syncSettingsModal(store.getState());
-  studio.open();
-});
+if (btnSettingsStudio) {
+  btnSettingsStudio.addEventListener('click', () => {
+    openAdminFromUi();
+  });
+}
+
+if (btnAdminTitle) {
+  btnAdminTitle.addEventListener('click', openAdminFromUi);
+}
+if (btnAdminSettings) {
+  btnAdminSettings.addEventListener('click', openAdminFromUi);
+}
+if (btnSettingsAdmin) {
+  btnSettingsAdmin.addEventListener('click', openAdminFromUi);
+}
 
 btnHowTo.addEventListener('click', () => {
   ensureAudio();
@@ -806,7 +864,7 @@ btnSettings.addEventListener('click', () => {
 
 btnSettingsClose.addEventListener('click', () => {
   settingsOpen = false;
-  if (store.getState().phase === 'playing' && !exitOpen && !studio.isOpen() && !classroom.isModalOpen()) {
+  if (store.getState().phase === 'playing' && !exitOpen && !studio.isOpen() && !classroom.isModalOpen() && !admin.isOpen()) {
     store.dispatch({ type: 'RESUME_GAME' });
   } else {
     syncSettingsModal(store.getState());
@@ -882,7 +940,7 @@ btnExit.addEventListener('click', () => {
 
 btnExitCancel.addEventListener('click', () => {
   exitOpen = false;
-  if (store.getState().phase === 'playing' && !settingsOpen && !studio.isOpen() && !classroom.isModalOpen()) {
+  if (store.getState().phase === 'playing' && !settingsOpen && !studio.isOpen() && !classroom.isModalOpen() && !admin.isOpen()) {
     store.dispatch({ type: 'RESUME_GAME' });
   } else {
     exitModal.classList.add('hidden');
@@ -893,6 +951,7 @@ btnExitConfirm.addEventListener('click', () => {
   exitOpen = false;
   settingsOpen = false;
   studio.close();
+  admin.close({ notifyClose: false });
   resetAllInputs();
   if (store.getMeta?.().adapter === 'cloudStore') {
     classroom.leaveActiveRoom();
@@ -941,7 +1000,7 @@ function releaseJoystick() {
 }
 
 joystickZone.addEventListener('pointerdown', (e) => {
-  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen()) return;
+  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen() || admin.isOpen()) return;
   if (e.pointerType === 'pen' && e.buttons === 0) return;
   if (joystickPointerId !== null) return;
   e.preventDefault();
@@ -1015,7 +1074,7 @@ function releaseUseButton() {
 }
 
 btnUse.addEventListener('pointerdown', (e) => {
-  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen()) return;
+  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen() || admin.isOpen()) return;
   if (e.pointerType === 'pen' && e.buttons === 0) return;
   e.preventDefault();
   ensureAudio();
@@ -1071,6 +1130,13 @@ function resetAllInputs() {
 
 window.addEventListener('keydown', (e) => {
   const state = store.getState();
+
+  if (admin.isOpen()) {
+    if (!isTypingTarget(e.target) || e.code === 'Escape') {
+      admin.handleKeydown(e);
+    }
+    return;
+  }
 
   if (e.code === 'Escape') {
     if (classroom.closeTopmost()) {
@@ -1136,7 +1202,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('keyup', (e) => {
-  if (studio.isOpen() || classroom.isModalOpen() || isTypingTarget(e.target)) {
+  if (studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isTypingTarget(e.target)) {
     return;
   }
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
@@ -1204,6 +1270,10 @@ initRenderer(initialSettings.renderMode, initialSettings.renderQuality);
 renderRecipeGuide();
 updateActiveSetLabels();
 attachStore(localStore);
+initQuizUnits().then(() => {
+  updateActiveSetLabels();
+  admin.refresh();
+});
 checkSharedQuizUrl();
 checkRoomJoinUrl();
 
