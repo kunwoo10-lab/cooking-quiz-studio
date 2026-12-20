@@ -22,12 +22,24 @@ import {
   DIFFICULTY_PRESETS,
 } from './store.js';
 import { createRenderer2D } from './render2d.js';
+import { createRenderer3D } from './render3d.js';
 import { createQuizStudio } from './studio.js';
 
 const store = localStore;
 
-const canvas = document.getElementById('game-canvas');
-const renderer = createRenderer2D(canvas);
+const canvas2d = document.getElementById('game-canvas');
+const canvas3d = document.getElementById('game-canvas-3d');
+const fxLayer = document.getElementById('fx-layer');
+
+let activeRenderer = null;
+let activeRenderMode = '2d';
+let active3DQuality = null;
+let webglFallbackReason = null;
+
+// Rolling FPS counter (updates DOM only while Settings is open)
+let fpsFrames = 0;
+let fpsLastTime = performance.now();
+let currentFps = 60;
 
 // DOM references
 const bodyEl = document.body;
@@ -86,6 +98,17 @@ const tabSettingsMain = document.getElementById('tab-settings-main');
 const tabSettingsRecipes = document.getElementById('tab-settings-recipes');
 const settingsPanelMain = document.getElementById('settings-panel-main');
 const settingsPanelRecipes = document.getElementById('settings-panel-recipes');
+const perfModeEl = document.getElementById('perf-mode');
+const perfFpsEl = document.getElementById('perf-fps');
+const renderModeBtns = [
+  document.getElementById('render-mode-3d'),
+  document.getElementById('render-mode-2d'),
+];
+const renderQualityBtns = [
+  document.getElementById('render-quality-auto'),
+  document.getElementById('render-quality-low'),
+  document.getElementById('render-quality-high'),
+];
 const settingsActiveSetDesc = document.getElementById('settings-active-set-desc');
 const btnSettingsStudio = document.getElementById('btn-settings-studio');
 const quizTriggerBtns = [
@@ -484,9 +507,90 @@ function setSettingsTab(tab) {
   settingsPanelRecipes.classList.toggle('hidden', isMain);
 }
 
+function getRenderModeLabel() {
+  if (activeRenderMode === '3d') {
+    const info = activeRenderer?.getInfo?.();
+    return info?.label || (active3DQuality === 'low' ? '3D (저사양)' : '3D (고화질)');
+  }
+  return webglFallbackReason ? '2D (WebGL 폴백)' : '2D (Canvas)';
+}
+
+function updatePerfReadout() {
+  if (perfModeEl) perfModeEl.textContent = getRenderModeLabel();
+  if (perfFpsEl) perfFpsEl.textContent = `${currentFps} FPS`;
+}
+
+function activateFallback2D(reason) {
+  webglFallbackReason = reason || 'webgl-unavailable';
+  if (activeRenderer) {
+    try { activeRenderer.destroy(); } catch { /* ignore */ }
+    activeRenderer = null;
+  }
+  canvas3d.classList.add('hidden');
+  fxLayer.classList.add('hidden');
+  fxLayer.innerHTML = '';
+  canvas2d.classList.remove('hidden');
+  activeRenderer = createRenderer2D(canvas2d);
+  activeRenderer.resize();
+  activeRenderMode = '2d';
+  active3DQuality = null;
+  updatePerfReadout();
+  showNotice('WebGL을 사용할 수 없어 2D 모드로 자동 전환했어요.', 'warn');
+}
+
+function initRenderer(desiredMode, qualityPref) {
+  if (activeRenderer) {
+    try { activeRenderer.destroy(); } catch { /* ignore */ }
+    activeRenderer = null;
+  }
+  fxLayer.innerHTML = '';
+
+  if (desiredMode === '3d') {
+    try {
+      canvas2d.classList.add('hidden');
+      canvas3d.classList.remove('hidden');
+      fxLayer.classList.remove('hidden');
+      activeRenderer = createRenderer3D(canvas3d, {
+        qualityPref,
+        fxLayer,
+        onContextLost: (reason) => activateFallback2D(reason),
+      });
+      activeRenderer.resize();
+      const info = activeRenderer.getInfo();
+      activeRenderMode = '3d';
+      active3DQuality = info.quality;
+      webglFallbackReason = null;
+      updatePerfReadout();
+      return;
+    } catch {
+      activateFallback2D('webgl-init-failed');
+      return;
+    }
+  }
+
+  webglFallbackReason = null;
+  canvas3d.classList.add('hidden');
+  fxLayer.classList.add('hidden');
+  canvas2d.classList.remove('hidden');
+  activeRenderer = createRenderer2D(canvas2d);
+  activeRenderer.resize();
+  activeRenderMode = '2d';
+  active3DQuality = null;
+  updatePerfReadout();
+}
+
 function syncSettingsModal(state) {
   settingsModal.classList.toggle('hidden', !settingsOpen);
   const s = state.settings;
+
+  for (const btn of renderModeBtns) {
+    btn.classList.toggle('active', btn.dataset.render === activeRenderMode);
+  }
+  for (const btn of renderQualityBtns) {
+    btn.classList.toggle('active', btn.dataset.quality === s.renderQuality);
+    btn.disabled = s.renderMode !== '3d' || activeRenderMode !== '3d';
+  }
+  updatePerfReadout();
 
   for (const btn of quizTriggerBtns) {
     btn.classList.toggle('active', btn.dataset.trigger === s.quizTrigger);
@@ -585,7 +689,7 @@ function syncHud(state) {
 // Store subscriptions
 store.subscribe(syncHud);
 store.onEvent((evt) => {
-  renderer.pushEffect(evt);
+  if (activeRenderer) activeRenderer.pushEffect(evt);
   playSfx(evt.type);
 });
 
@@ -658,6 +762,26 @@ btnSettingsClose.addEventListener('click', () => {
 
 tabSettingsMain.addEventListener('click', () => setSettingsTab('main'));
 tabSettingsRecipes.addEventListener('click', () => setSettingsTab('recipes'));
+
+for (const btn of renderModeBtns) {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.render;
+    store.dispatch({ type: 'UPDATE_SETTINGS', payload: { renderMode: mode } });
+    initRenderer(mode, store.getState().settings.renderQuality);
+    syncSettingsModal(store.getState());
+  });
+}
+
+for (const btn of renderQualityBtns) {
+  btn.addEventListener('click', () => {
+    const quality = btn.dataset.quality;
+    store.dispatch({ type: 'UPDATE_SETTINGS', payload: { renderQuality: quality } });
+    if (store.getState().settings.renderMode === '3d') {
+      initRenderer('3d', quality);
+    }
+    syncSettingsModal(store.getState());
+  });
+}
 
 for (const btn of quizTriggerBtns) {
   btn.addEventListener('click', () => {
@@ -964,9 +1088,13 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) resetAllInputs();
 });
 
-window.addEventListener('resize', () => renderer.resize());
+window.addEventListener('resize', () => {
+  if (activeRenderer) activeRenderer.resize();
+});
 window.addEventListener('orientationchange', () => {
-  setTimeout(() => renderer.resize(), 120);
+  setTimeout(() => {
+    if (activeRenderer) activeRenderer.resize();
+  }, 120);
 });
 
 // Auto-import shared quiz set if #quiz=... or ?quiz=... is present in URL
@@ -975,25 +1103,53 @@ async function checkSharedQuizUrl() {
   if (!token) return;
   const res = await studio.importSharedToken(token);
   if (res.ok && window.history?.replaceState) {
-    const cleanUrl = window.location.pathname;
+    const cleanUrl = window.location.pathname + window.location.search;
     window.history.replaceState(null, '', cleanUrl);
   }
 }
 
-// Initialize UI & start 60Hz game loop
+// Read-only diagnostic hook for checking active render mode/FPS without mutating state
+window.__cqsDebug = {
+  getRenderInfo() {
+    return {
+      mode: activeRenderMode,
+      quality: active3DQuality,
+      fallback: webglFallbackReason,
+      fps: currentFps,
+      renderer: activeRenderer?.getInfo?.() || { mode: activeRenderMode },
+    };
+  },
+};
+
+// Initialize renderer & UI, then start 60Hz game loop
+const initialSettings = store.getState().settings;
+initRenderer(initialSettings.renderMode, initialSettings.renderQuality);
 renderRecipeGuide();
 updateActiveSetLabels();
 syncHud(store.getState());
-renderer.resize();
 checkSharedQuizUrl();
 
 function loop(now) {
   const dt = Math.min((now - lastFrameTime) / 1000, 0.05);
   lastFrameTime = now;
 
+  // Rolling FPS measurement (0.5s window)
+  fpsFrames += 1;
+  const fpsElapsed = now - fpsLastTime;
+  if (fpsElapsed >= 500) {
+    currentFps = Math.round((fpsFrames * 1000) / fpsElapsed);
+    fpsFrames = 0;
+    fpsLastTime = now;
+    if (settingsOpen) {
+      updatePerfReadout();
+    }
+  }
+
   store.tick(dt);
   const state = store.getState();
-  renderer.render(state, dt);
+  if (activeRenderer) {
+    activeRenderer.render(state, dt);
+  }
 
   if (now - lastHudTick >= 100 && state.phase === 'playing' && !state.paused && !state.activeQuiz) {
     lastHudTick = now;
