@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-  <meta name="description" content="갤럭시 탭 S6 Lite와 PC에서 즐기는 쿠킹 퀴즈 스튜디오 — 오버쿡드 스타일 웹 요리 게임 1단계" />
+  <meta name="description" content="갤럭시 탭 S6 Lite와 PC에서 즐기는 쿠킹 퀴즈 스튜디오 — 범용 퀴즈 & 문제 스튜디오 2단계" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#E9D9C5" />
@@ -26,10 +26,13 @@
     <!-- In-game HUD -->
     <div id="hud" aria-hidden="true">
       <header id="hud-top">
-        <!-- Top-left: Order cards (max 3) & Combo -->
+        <!-- Top-left: Order cards (max 3), Combo & Speed Buff -->
         <section id="orders-area" aria-label="주문 목록">
           <div id="orders-container"></div>
-          <div id="combo-badge" class="hidden" aria-live="polite"></div>
+          <div class="hud-pills-row">
+            <div id="combo-badge" class="hidden" aria-live="polite"></div>
+            <div id="speed-buff-badge" class="hidden" aria-live="polite"></div>
+          </div>
         </section>
 
         <!-- Top-center: Timer, Rush indicator, Score -->
@@ -93,7 +96,7 @@
           <button id="btn-order" type="button" class="action-btn action-btn-order">
             <span id="btn-order-count" class="order-count-badge">2/3</span>
             <span class="action-title">주문 받기</span>
-            <span class="action-sub">퀴즈 +50</span>
+            <span id="btn-order-sub" class="action-sub">퀴즈 +50</span>
           </button>
           <button id="btn-use" type="button" class="action-btn action-btn-use">
             <span class="action-title">사용하기</span>
@@ -106,12 +109,17 @@
     <!-- Title Screen -->
     <section id="title-screen" class="overlay-screen" role="dialog" aria-labelledby="title-heading">
       <div class="title-card">
-        <div class="brand-tag">STEP 1 · 태블릿 &amp; PC 웹 에디션</div>
+        <div class="brand-tag">STEP 2 · 범용 퀴즈 &amp; 문제 스튜디오</div>
         <h1 id="title-heading">쿠킹 퀴즈 스튜디오</h1>
         <p class="title-desc">
-          재료를 손질하고, 화덕과 믹서로 요리해 서빙하세요.<br />
-          <strong>주문 받기</strong> 퀴즈를 맞히면 보너스 주문이 열립니다!
+          재료를 손질하고 요리해 서빙하세요.<br />
+          선생님·사용자가 직접 만든 <strong>문제 세트</strong>를 연결해 링크로 공유할 수 있습니다!
         </p>
+
+        <div id="title-active-set" class="active-set-chip" aria-live="polite">
+          <span>현재 문제 세트</span>
+          <strong id="title-active-set-name">기본 샘플 · 일반 상식 &amp; 기초 퀴즈 (10문항)</strong>
+        </div>
 
         <div class="loop-strip" aria-label="요리 진행 순서">
           <div class="loop-step">
@@ -137,7 +145,8 @@
 
         <div class="title-actions">
           <button id="btn-start" type="button" class="primary-btn">영업 시작</button>
-          <button id="btn-how-to" type="button" class="secondary-btn">레시피 &amp; 설정</button>
+          <button id="btn-open-studio" type="button" class="accent-btn">문제 스튜디오</button>
+          <button id="btn-how-to" type="button" class="secondary-btn">설정 &amp; 레시피</button>
         </div>
 
         <div class="title-meta">
@@ -148,21 +157,44 @@
       </div>
     </section>
 
-    <!-- Quiz Modal -->
-    <section id="quiz-modal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="quiz-question">
+    <!-- Quiz Overlay (Two-thumb landscape optimized) -->
+    <section id="questionOverlay" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="quiz-question">
       <div class="modal-card quiz-card">
         <div class="quiz-header">
-          <span id="quiz-category" class="chip">조리과학</span>
+          <span id="quiz-mode-badge" class="chip chip-mode">새 주문 퀴즈</span>
+          <span id="quiz-set-badge" class="chip">기본 샘플</span>
+          <span id="quiz-category" class="chip">일반</span>
           <span class="chip chip-pause">조리 일시정지</span>
-          <span class="chip chip-bonus">정답 +50점 · +12초</span>
+          <span id="quiz-reward-badge" class="chip chip-bonus">첫 시도 +50점 · 스피드 업</span>
         </div>
+
+        <div id="quiz-image-wrap" class="quiz-image-wrap hidden">
+          <img id="quiz-image" alt="퀴즈 참고 이미지" />
+        </div>
+
         <h2 id="quiz-question" class="quiz-question">퀴즈를 불러오는 중...</h2>
+
+        <div id="quiz-retry-note" class="quiz-retry-note hidden" role="status" aria-live="polite"></div>
+
         <div id="quiz-choices" class="quiz-choices">
-          <button id="quiz-choice-0" type="button" class="quiz-choice" data-index="0"></button>
-          <button id="quiz-choice-1" type="button" class="quiz-choice" data-index="1"></button>
-          <button id="quiz-choice-2" type="button" class="quiz-choice" data-index="2"></button>
-          <button id="quiz-choice-3" type="button" class="quiz-choice" data-index="3"></button>
+          <button id="quiz-choice-0" type="button" class="quiz-choice" data-index="0">
+            <span class="choice-num">1</span>
+            <span class="choice-text"></span>
+          </button>
+          <button id="quiz-choice-1" type="button" class="quiz-choice" data-index="1">
+            <span class="choice-num">2</span>
+            <span class="choice-text"></span>
+          </button>
+          <button id="quiz-choice-2" type="button" class="quiz-choice" data-index="2">
+            <span class="choice-num">3</span>
+            <span class="choice-text"></span>
+          </button>
+          <button id="quiz-choice-3" type="button" class="quiz-choice" data-index="3">
+            <span class="choice-num">4</span>
+            <span class="choice-text"></span>
+          </button>
         </div>
+
         <div id="quiz-feedback" class="quiz-feedback hidden" aria-live="polite">
           <strong id="quiz-result-title"></strong>
           <p id="quiz-explanation"></p>
@@ -172,37 +204,220 @@
       </div>
     </section>
 
-    <!-- Settings & Recipe Guide Modal -->
+    <!-- Settings & Difficulty Modal -->
     <section id="settings-modal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="modal-card settings-card">
         <div class="modal-header">
-          <h2 id="settings-title">설정 &amp; 레시피 가이드</h2>
+          <h2 id="settings-title">설정 &amp; 난이도</h2>
+          <div class="modal-tabs" role="tablist" aria-label="설정 탭">
+            <button id="tab-settings-main" type="button" class="tab-btn active" role="tab" aria-selected="true">게임 · 난이도</button>
+            <button id="tab-settings-recipes" type="button" class="tab-btn" role="tab" aria-selected="false">레시피 가이드</button>
+          </div>
           <button id="btn-settings-close" type="button" class="primary-btn compact-btn">닫기</button>
         </div>
 
-        <div class="settings-controls">
-          <div class="setting-row">
-            <div>
-              <strong>효과음</strong>
-              <span class="setting-desc">도마, 서빙 벨, 타이머 효과음</span>
+        <div id="settings-panel-main" class="settings-panel">
+          <div class="settings-controls">
+            <div class="setting-row">
+              <div>
+                <strong>퀴즈 출제 시점</strong>
+                <span class="setting-desc">언제 문제를 풀지 선택합니다</span>
+              </div>
+              <div class="segmented" role="group" aria-label="퀴즈 출제 시점">
+                <button id="quiz-trigger-order" type="button" class="seg-btn" data-trigger="order">주문 받기</button>
+                <button id="quiz-trigger-serve" type="button" class="seg-btn" data-trigger="serve">서빙 제출</button>
+                <button id="quiz-trigger-both" type="button" class="seg-btn" data-trigger="both">둘 다</button>
+              </div>
             </div>
-            <button id="toggle-sound" type="button" class="toggle-btn" aria-pressed="true">켜짐</button>
-          </div>
-          <div class="setting-row">
-            <div>
-              <strong>터치 조작 표시</strong>
-              <span class="setting-desc">터치·S펜 감지 시 자동 켜짐</span>
+
+            <div class="setting-row">
+              <div>
+                <strong>현재 문제 세트</strong>
+                <span id="settings-active-set-desc" class="setting-desc">기본 샘플 (10문항)</span>
+              </div>
+              <button id="btn-settings-studio" type="button" class="accent-btn compact-btn">문제 스튜디오 열기</button>
             </div>
-            <div class="segmented" role="group" aria-label="터치 조작 모드">
-              <button id="touch-mode-auto" type="button" class="seg-btn" data-mode="auto">자동</button>
-              <button id="touch-mode-always" type="button" class="seg-btn" data-mode="always">항상</button>
-              <button id="touch-mode-hidden" type="button" class="seg-btn" data-mode="hidden">숨김</button>
+
+            <div class="setting-row preset-row">
+              <div>
+                <strong>난이도 프리셋</strong>
+                <span id="difficulty-preset-desc" class="setting-desc">기본 균형 설정</span>
+              </div>
+              <div class="segmented" role="group" aria-label="난이도 프리셋">
+                <button id="preset-easy" type="button" class="seg-btn" data-preset="easy">편안함</button>
+                <button id="preset-normal" type="button" class="seg-btn" data-preset="normal">기본</button>
+                <button id="preset-hard" type="button" class="seg-btn" data-preset="hard">도전</button>
+              </div>
+            </div>
+
+            <div class="sliders-grid">
+              <label class="slider-card" for="range-chop-taps">
+                <div class="slider-head">
+                  <span>도마 손질 횟수</span>
+                  <strong id="val-chop-taps">5회</strong>
+                </div>
+                <input id="range-chop-taps" type="range" min="3" max="10" step="1" value="5" />
+                <small>연타 기준 3~10회</small>
+              </label>
+
+              <label class="slider-card" for="range-cook-time">
+                <div class="slider-head">
+                  <span>화덕 굽기 시간</span>
+                  <strong id="val-cook-time">4.5초</strong>
+                </div>
+                <input id="range-cook-time" type="range" min="2" max="8" step="0.5" value="4.5" />
+                <small>익는 시간 2.0~8.0초</small>
+              </label>
+
+              <label class="slider-card" for="range-burn-grace">
+                <div class="slider-head">
+                  <span>타기 유예 시간</span>
+                  <strong id="val-burn-grace">6.5초</strong>
+                </div>
+                <input id="range-burn-grace" type="range" min="3" max="12" step="0.5" value="6.5" />
+                <small>완성 후 타기까지 3.0~12.0초</small>
+              </label>
+            </div>
+
+            <div class="settings-split-row">
+              <div class="setting-row compact-row">
+                <div>
+                  <strong>효과음</strong>
+                  <span class="setting-desc">도마·서빙 벨·퀴즈음</span>
+                </div>
+                <button id="toggle-sound" type="button" class="toggle-btn" aria-pressed="true">켜짐</button>
+              </div>
+
+              <div class="setting-row compact-row">
+                <div>
+                  <strong>터치 조작 표시</strong>
+                  <span class="setting-desc">터치·S펜 자동 감지</span>
+                </div>
+                <div class="segmented" role="group" aria-label="터치 조작 모드">
+                  <button id="touch-mode-auto" type="button" class="seg-btn" data-mode="auto">자동</button>
+                  <button id="touch-mode-always" type="button" class="seg-btn" data-mode="always">항상</button>
+                  <button id="touch-mode-hidden" type="button" class="seg-btn" data-mode="hidden">숨김</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
-        <h3 class="section-subtitle">메뉴 레시피 (6종)</h3>
-        <div id="recipe-guide-grid" class="recipe-guide-grid"></div>
+        <div id="settings-panel-recipes" class="settings-panel hidden">
+          <h3 class="section-subtitle">메뉴 레시피 (6종)</h3>
+          <div id="recipe-guide-grid" class="recipe-guide-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Question Studio Modal -->
+    <section id="studioModal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="studio-title">
+      <div class="modal-card studio-card">
+        <header class="studio-header">
+          <div class="studio-header-left">
+            <h2 id="studio-title">문제 스튜디오</h2>
+            <span id="studio-count-badge" class="chip">10문항</span>
+          </div>
+          <div class="studio-header-actions">
+            <button id="btn-studio-export-json" type="button" class="studio-tool-btn">JSON 내보내기</button>
+            <button id="btn-studio-import-json" type="button" class="studio-tool-btn">JSON 불러오기</button>
+            <input id="studio-json-file" type="file" accept=".json,application/json" class="hidden" />
+            <button id="btn-studio-copy-link" type="button" class="studio-tool-btn studio-share-btn">공유 링크 복사</button>
+            <button id="btn-studio-close" type="button" class="primary-btn compact-btn">닫기</button>
+          </div>
+        </header>
+
+        <div id="studio-share-fallback" class="studio-share-fallback hidden">
+          <input id="studio-share-url-input" type="text" readonly aria-label="공유 링크" />
+          <button id="btn-studio-copy-fallback" type="button" class="studio-tool-btn">다시 복사</button>
+        </div>
+
+        <div class="studio-set-bar">
+          <select id="studio-set-select" aria-label="문제 세트 선택"></select>
+          <input id="studio-set-title" type="text" maxlength="60" placeholder="세트 제목 입력" aria-label="세트 제목" />
+          <div class="studio-set-btns">
+            <button id="btn-studio-new-set" type="button" class="mini-btn">+ 새 세트</button>
+            <button id="btn-studio-dup-set" type="button" class="mini-btn">세트 복제</button>
+            <button id="btn-studio-del-set" type="button" class="mini-btn mini-danger">세트 삭제</button>
+            <button id="btn-studio-reset-sample" type="button" class="mini-btn">기본 복원</button>
+          </div>
+        </div>
+
+        <div class="studio-body">
+          <!-- Left pane: question list -->
+          <aside class="studio-sidebar">
+            <div class="studio-list-actions">
+              <button id="btn-studio-add-q" type="button" class="mini-btn mini-primary">+ 문제 추가</button>
+              <button id="btn-studio-dup-q" type="button" class="mini-btn">복제</button>
+              <button id="btn-studio-del-q" type="button" class="mini-btn mini-danger">삭제</button>
+            </div>
+            <div id="studio-question-list" class="studio-question-list" role="list"></div>
+          </aside>
+
+          <!-- Right pane: question editor -->
+          <div class="studio-editor">
+            <div class="editor-top-row">
+              <label class="field-group field-cat" for="studio-q-category">
+                <span>분류 (선택)</span>
+                <input id="studio-q-category" type="text" maxlength="20" placeholder="예: 과학, 역사" />
+              </label>
+              <label class="field-group field-grow" for="studio-q-text">
+                <span>질문</span>
+                <textarea id="studio-q-text" rows="2" maxlength="240" placeholder="학생들에게 보여줄 질문을 입력하세요"></textarea>
+              </label>
+            </div>
+
+            <div class="field-group">
+              <span>4지선다 보기 &amp; 정답 지정</span>
+              <div class="studio-choices-grid">
+                <div class="studio-choice-row">
+                  <input id="studio-choice-0" type="text" maxlength="100" placeholder="보기 1" aria-label="보기 1" />
+                  <button id="studio-answer-0" type="button" class="ans-btn" aria-pressed="true">정답 ✓</button>
+                </div>
+                <div class="studio-choice-row">
+                  <input id="studio-choice-1" type="text" maxlength="100" placeholder="보기 2" aria-label="보기 2" />
+                  <button id="studio-answer-1" type="button" class="ans-btn" aria-pressed="false">정답 지정</button>
+                </div>
+                <div class="studio-choice-row">
+                  <input id="studio-choice-2" type="text" maxlength="100" placeholder="보기 3" aria-label="보기 3" />
+                  <button id="studio-answer-2" type="button" class="ans-btn" aria-pressed="false">정답 지정</button>
+                </div>
+                <div class="studio-choice-row">
+                  <input id="studio-choice-3" type="text" maxlength="100" placeholder="보기 4" aria-label="보기 4" />
+                  <button id="studio-answer-3" type="button" class="ans-btn" aria-pressed="false">정답 지정</button>
+                </div>
+              </div>
+            </div>
+
+            <label class="field-group" for="studio-q-explanation">
+              <span>짧은 해설 (정답 후 표시)</span>
+              <textarea id="studio-q-explanation" rows="2" maxlength="320" placeholder="정답인 이유를 짧고 쉽게 적어 주세요"></textarea>
+            </label>
+
+            <div class="editor-image-row">
+              <div class="editor-image-inputs">
+                <label class="field-group" for="studio-q-image-url">
+                  <span>선택 이미지 (URL 또는 파일 업로드)</span>
+                  <div class="image-url-bar">
+                    <input id="studio-q-image-url" type="url" placeholder="https://... 이미지 주소 입력" />
+                    <label class="mini-btn file-btn" for="studio-q-image-file">파일 선택</label>
+                    <input id="studio-q-image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
+                    <button id="btn-studio-clear-img" type="button" class="mini-btn">지우기</button>
+                  </div>
+                </label>
+              </div>
+              <div id="studio-img-preview-wrap" class="studio-img-preview-wrap hidden">
+                <img id="studio-img-preview" alt="미리보기" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <footer class="studio-footer">
+          <div id="studio-status" class="studio-status tone-muted" role="status" aria-live="polite">
+            변경 사항은 기기에 자동 저장됩니다.
+          </div>
+        </footer>
       </div>
     </section>
 
@@ -239,7 +454,7 @@
             <strong id="stat-combo">0</strong>
           </div>
           <div class="summary-item">
-            <span>퀴즈 정답</span>
+            <span>퀴즈 정답(첫 시도)</span>
             <strong id="stat-quiz">0/0</strong>
           </div>
           <div class="summary-item">
