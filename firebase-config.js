@@ -11,13 +11,13 @@
 export const FIREBASE_SDK_VERSION = '10.14.1';
 
 export const FIREBASE_CONFIG = {
-  apiKey: '',
-  authDomain: '',
-  databaseURL: '',
-  projectId: '',
-  storageBucket: '',
-  messagingSenderId: '',
-  appId: '',
+  apiKey: 'AIzaSyDxdi023O9QSmZnHncoHN3GjQdv3kLQIw4',
+  authDomain: 'cooking-quiz-studio.firebaseapp.com',
+  databaseURL: 'https://cooking-quiz-studio-default-rtdb.asia-southeast1.firebasedatabase.app',
+  projectId: 'cooking-quiz-studio',
+  storageBucket: 'cooking-quiz-studio.firebasestorage.app',
+  messagingSenderId: '294239988744',
+  appId: '1:294239988744:web:70b0fffd3847a84d6075bd',
 };
 
 function isRealValue(val) {
