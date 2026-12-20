@@ -34,12 +34,37 @@ import {
   QUIZ_SPEED_BUFF_MULTIPLIER,
 } from './quiz.js';
 
+import {
+  FIREBASE_CONFIG,
+  FIREBASE_SDK_VERSION,
+  isFirebaseConfigured,
+} from './firebase-config.js';
+
 export const ROUND_DURATION = 180; // 3 minutes
 export const RUSH_THRESHOLD = 45; // last 45 seconds
 export const RUSH_MULTIPLIER = 1.5;
 export const MAX_ORDERS = 3;
 export const PLAYER_SPEED = 4.4; // tiles per second
 export const PLAYER_RADIUS = 0.32;
+
+export const CHEF_COLORS = ['#D95B38', '#2D88C4', '#3B9A62', '#E59A24', '#B84B84'];
+export const GROUP_SPAWN_OFFSETS = [
+  [0, 0],
+  [-1.1, 0],
+  [1.1, 0],
+  [-0.6, 1.0],
+  [0.6, 1.0],
+];
+
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateRoomCode(length = 6) {
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    out += ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)];
+  }
+  return out;
+}
 
 export const CHOP_TAP_STEP = 0.22; // legacy fallback export
 export const CHOP_HOLD_RATE = 0.58; // legacy fallback export
@@ -242,6 +267,7 @@ function createFreshWorld(settings, highScore) {
     height: parsed.height,
     grid: parsed.grid,
     stations: parsed.stations,
+    localPlayerId: DEFAULT_PLAYER_ID,
     players: {
       [DEFAULT_PLAYER_ID]: makePlayer(DEFAULT_PLAYER_ID, parsed.spawn, '셰프'),
     },
@@ -1400,3 +1426,2061 @@ export function setActiveStore(adapter) {
 }
 
 export { INGREDIENTS };
+
+// =============================================================================
+// STEP 4: Classroom Cooperative Cloud Store (Firebase RTDB + Atomic Transactions)
+// =============================================================================
+
+function deepClone(val) {
+  if (val === undefined) return undefined;
+  return JSON.parse(JSON.stringify(val));
+}
+
+function splitPath(path) {
+  return String(path || '').split('/').filter(Boolean);
+}
+
+function getAtPath(root, path) {
+  const parts = splitPath(path);
+  let cur = root;
+  for (const p of parts) {
+    if (cur == null || typeof cur !== 'object') return null;
+    cur = cur[p];
+  }
+  return cur === undefined ? null : cur;
+}
+
+function setAtPath(root, path, value) {
+  const parts = splitPath(path);
+  if (parts.length === 0) return;
+  let cur = root;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const p = parts[i];
+    if (cur[p] == null || typeof cur[p] !== 'object') {
+      cur[p] = {};
+    }
+    cur = cur[p];
+  }
+  const leaf = parts[parts.length - 1];
+  if (value === null || value === undefined) {
+    delete cur[leaf];
+  } else {
+    cur[leaf] = deepClone(value);
+  }
+}
+
+function normalizePlateContents(item) {
+  if (!item || typeof item !== 'object') return null;
+  if (item.kind === 'plate') {
+    const rawContents = item.contents;
+    const contents = Array.isArray(rawContents)
+      ? rawContents
+      : rawContents && typeof rawContents === 'object'
+        ? Object.values(rawContents)
+        : [];
+    return {
+      kind: 'plate',
+      dirty: Boolean(item.dirty),
+      contents: contents.filter((c) => c && c.id && c.state).map((c) => ({ id: c.id, state: c.state })),
+    };
+  }
+  if (item.kind === 'ingredient' && item.id) {
+    return { kind: 'ingredient', id: item.id, state: item.state || 'raw' };
+  }
+  return null;
+}
+
+function normalizeStationData(baseStation, rawStation) {
+  const merged = {
+    ...baseStation,
+    ...(rawStation || {}),
+    item: normalizePlateContents(rawStation?.item),
+    progress: Number(rawStation?.progress) || 0,
+    cookProgress: Number(rawStation?.cookProgress) || 0,
+    burnProgress: Number(rawStation?.burnProgress) || 0,
+    cookTime: Number(rawStation?.cookTime) || 0,
+    burnTime: Number(rawStation?.burnTime) || 0,
+    plateCount: typeof rawStation?.plateCount === 'number' ? rawStation.plateCount : baseStation.plateCount,
+    dirtyCount: typeof rawStation?.dirtyCount === 'number' ? rawStation.dirtyCount : 0,
+    washProgress: Number(rawStation?.washProgress) || 0,
+    lastWorkedAt: Number(rawStation?.lastWorkedAt) || 0,
+  };
+  return merged;
+}
+
+function normalizeList(val) {
+  if (Array.isArray(val)) return val.filter(Boolean);
+  if (val && typeof val === 'object') return Object.values(val).filter(Boolean);
+  return [];
+}
+
+function buildInitialGroupState(groupId, groupName, existingPlayers = null, settings = DEFAULT_SETTINGS, now = Date.now()) {
+  const parsed = parseLayout(LAYOUT);
+  const players = {};
+  if (existingPlayers && typeof existingPlayers === 'object') {
+    const ids = Object.keys(existingPlayers).sort();
+    ids.forEach((uid, idx) => {
+      const p = existingPlayers[uid];
+      const offset = GROUP_SPAWN_OFFSETS[idx % GROUP_SPAWN_OFFSETS.length];
+      players[uid] = {
+        id: uid,
+        name: p.name || `셰프 ${idx + 1}`,
+        color: p.color || CHEF_COLORS[idx % CHEF_COLORS.length],
+        online: p.online !== false,
+        x: parsed.spawn.x + offset[0],
+        y: parsed.spawn.y + offset[1],
+        facingX: 0,
+        facingY: -1,
+        moving: false,
+        heldItem: null,
+        speedBuffUntil: 0,
+        updatedAt: now,
+      };
+    });
+  }
+
+  const starter1 = pickRandomRecipe([], true);
+  const order1 = createOrder(starter1, 1, {
+    orderTimeScale: DIFFICULTY_PRESETS[settings.difficultyPreset]?.orderTimeScale || 1.0,
+  });
+  const starter2 = pickRandomRecipe([{ recipeId: starter1.id }], false);
+  const order2 = createOrder(starter2, 2, {
+    orderTimeScale: DIFFICULTY_PRESETS[settings.difficultyPreset]?.orderTimeScale || 1.0,
+  });
+
+  return {
+    id: groupId,
+    name: groupName,
+    score: 0,
+    combo: 0,
+    maxCombo: 0,
+    servedCount: 0,
+    expiredCount: 0,
+    burntCount: 0,
+    washedCount: 0,
+    nextOrderUid: 3,
+    autoOrderAt: now + AUTO_ORDER_INTERVAL * 1000,
+    orders: [order1, order2],
+    pendingDirtyPlates: [],
+    stations: parsed.stations,
+    players,
+    lastTickAt: now,
+    lastEvent: null,
+  };
+}
+
+function normalizeGroupForTx(rawGroup) {
+  const parsed = parseLayout(LAYOUT);
+  const g = rawGroup ? deepClone(rawGroup) : {};
+  const stations = {};
+  for (const [k, base] of Object.entries(parsed.stations)) {
+    stations[k] = normalizeStationData(base, g.stations?.[k]);
+  }
+  const players = {};
+  if (g.players && typeof g.players === 'object') {
+    for (const [uid, p] of Object.entries(g.players)) {
+      if (!p) continue;
+      players[uid] = {
+        ...p,
+        id: uid,
+        heldItem: normalizePlateContents(p.heldItem),
+      };
+    }
+  }
+  return {
+    id: g.id || 'g1',
+    name: g.name || '1모둠',
+    score: Number(g.score) || 0,
+    combo: Number(g.combo) || 0,
+    maxCombo: Number(g.maxCombo) || 0,
+    servedCount: Number(g.servedCount) || 0,
+    expiredCount: Number(g.expiredCount) || 0,
+    burntCount: Number(g.burntCount) || 0,
+    washedCount: Number(g.washedCount) || 0,
+    nextOrderUid: Number(g.nextOrderUid) || 1,
+    autoOrderAt: Number(g.autoOrderAt) || 0,
+    orders: normalizeList(g.orders),
+    pendingDirtyPlates: normalizeList(g.pendingDirtyPlates),
+    stations,
+    players,
+    lastTickAt: Number(g.lastTickAt) || 0,
+    lastEvent: g.lastEvent || null,
+  };
+}
+
+function ensurePlayerStats(member) {
+  if (!member.stats || typeof member.stats !== 'object') {
+    member.stats = {};
+  }
+  member.stats.quizAsked = Number(member.stats.quizAsked) || 0;
+  member.stats.quizCorrect = Number(member.stats.quizCorrect) || 0;
+  member.stats.quizFirstTry = Number(member.stats.quizFirstTry) || 0;
+  member.stats.quizWrong = Number(member.stats.quizWrong) || 0;
+  member.stats.interactions = Number(member.stats.interactions) || 0;
+  member.stats.served = Number(member.stats.served) || 0;
+  member.stats.washed = Number(member.stats.washed) || 0;
+  return member.stats;
+}
+
+/**
+ * Pure in-memory RTDB backend for automated testing and local Demo Classroom preview
+ * when firebase-config.js is empty. Shares exact contract with Firebase RTDB backend.
+ */
+export function createMemoryRtdbBackend(sharedStore = null) {
+  const storeObj = sharedStore || {
+    data: {},
+    watchers: new Set(),
+    connWatchers: new Set(),
+    connected: true,
+    uidSeq: 0,
+  };
+
+  let uid = null;
+
+  function notifyPath(changedPath) {
+    for (const w of storeObj.watchers) {
+      if (
+        changedPath === w.path
+        || changedPath.startsWith(`${w.path}/`)
+        || w.path.startsWith(`${changedPath}/`)
+      ) {
+        const snapVal = getAtPath(storeObj.data, w.path);
+        w.callback(snapVal === null ? null : deepClone(snapVal));
+      }
+    }
+  }
+
+  return {
+    type: 'memory',
+    async signIn(preferredUid = null) {
+      if (preferredUid) {
+        uid = preferredUid;
+      } else if (!uid) {
+        storeObj.uidSeq += 1;
+        uid = `demo-u${storeObj.uidSeq}-${Math.random().toString(36).slice(2, 6)}`;
+      }
+      return uid;
+    },
+    getUid() {
+      return uid;
+    },
+    getServerTimeOffset() {
+      return 0;
+    },
+    async get(path) {
+      const val = getAtPath(storeObj.data, path);
+      return val === null ? null : deepClone(val);
+    },
+    async set(path, value) {
+      setAtPath(storeObj.data, path, value);
+      notifyPath(path);
+    },
+    async update(path, patch) {
+      if (!patch || typeof patch !== 'object') return;
+      for (const [k, v] of Object.entries(patch)) {
+        const full = path ? `${path}/${k}` : k;
+        setAtPath(storeObj.data, full, v);
+      }
+      notifyPath(path);
+    },
+    async runTransaction(path, updater) {
+      const cur = getAtPath(storeObj.data, path);
+      const input = cur === null ? null : deepClone(cur);
+      const result = updater(input);
+      if (result === undefined) {
+        return { committed: false, value: cur === null ? null : deepClone(cur) };
+      }
+      setAtPath(storeObj.data, path, result);
+      notifyPath(path);
+      return { committed: true, value: result === null ? null : deepClone(result) };
+    },
+    subscribe(path, callback) {
+      const watcher = { path, callback };
+      storeObj.watchers.add(watcher);
+      const cur = getAtPath(storeObj.data, path);
+      callback(cur === null ? null : deepClone(cur));
+      return () => storeObj.watchers.delete(watcher);
+    },
+    subscribeConnected(callback) {
+      storeObj.connWatchers.add(callback);
+      callback(storeObj.connected);
+      return () => storeObj.connWatchers.delete(callback);
+    },
+    setDisconnectOffline() {
+      // No-op in memory backend
+    },
+    simulateConnection(isOnline) {
+      storeObj.connected = Boolean(isOnline);
+      for (const cb of storeObj.connWatchers) cb(storeObj.connected);
+    },
+    dispose() {
+      // Individual listener unsubs handle cleanup
+    },
+  };
+}
+
+/**
+ * Real Firebase Realtime Database backend (modular v10.14.1 ESM loaded lazily ONLY when configured).
+ */
+export function createFirebaseRtdbBackend(config = FIREBASE_CONFIG) {
+  let appMod = null;
+  let authMod = null;
+  let dbMod = null;
+  let app = null;
+  let auth = null;
+  let db = null;
+  let uid = null;
+  let serverTimeOffset = 0;
+  let offsetUnsub = null;
+
+  async function ensureInit() {
+    if (db) return;
+    if (!isFirebaseConfigured(config)) {
+      throw new Error('Firebase 설정이 비어 있습니다. firebase-config.js를 확인해 주세요.');
+    }
+    const base = `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}`;
+    [appMod, authMod, dbMod] = await Promise.all([
+      import(`${base}/firebase-app.js`),
+      import(`${base}/firebase-auth.js`),
+      import(`${base}/firebase-database.js`),
+    ]);
+    const existing = appMod.getApps();
+    app = existing.length > 0 ? existing[0] : appMod.initializeApp(config);
+    auth = authMod.getAuth(app);
+    db = dbMod.getDatabase(app);
+
+    const offsetRef = dbMod.ref(db, '.info/serverTimeOffset');
+    offsetUnsub = dbMod.onValue(offsetRef, (snap) => {
+      serverTimeOffset = Number(snap.val()) || 0;
+    });
+  }
+
+  return {
+    type: 'firebase',
+    async signIn() {
+      await ensureInit();
+      if (auth.currentUser) {
+        uid = auth.currentUser.uid;
+        return uid;
+      }
+      const cred = await authMod.signInAnonymously(auth);
+      uid = cred.user.uid;
+      return uid;
+    },
+    getUid() {
+      return uid;
+    },
+    getServerTimeOffset() {
+      return serverTimeOffset;
+    },
+    async get(path) {
+      await ensureInit();
+      const snap = await dbMod.get(dbMod.ref(db, path));
+      return snap.exists() ? snap.val() : null;
+    },
+    async set(path, value) {
+      await ensureInit();
+      await dbMod.set(dbMod.ref(db, path), value);
+    },
+    async update(path, patch) {
+      await ensureInit();
+      await dbMod.update(dbMod.ref(db, path), patch);
+    },
+    async runTransaction(path, updater) {
+      await ensureInit();
+      const txRef = dbMod.ref(db, path);
+      const res = await dbMod.runTransaction(txRef, (cur) => updater(cur));
+      return {
+        committed: res.committed,
+        value: res.snapshot.exists() ? res.snapshot.val() : null,
+      };
+    },
+    subscribe(path, callback) {
+      if (!db || !dbMod) return () => {};
+      const r = dbMod.ref(db, path);
+      const unsub = dbMod.onValue(r, (snap) => {
+        callback(snap.exists() ? snap.val() : null);
+      });
+      return unsub;
+    },
+    subscribeConnected(callback) {
+      if (!db || !dbMod) return () => {};
+      const r = dbMod.ref(db, '.info/connected');
+      return dbMod.onValue(r, (snap) => {
+        callback(Boolean(snap.val()));
+      });
+    },
+    setDisconnectOffline(path) {
+      if (!db || !dbMod) return;
+      try {
+        dbMod.onDisconnect(dbMod.ref(db, path)).update({ online: false });
+      } catch {
+        // Ignore disconnect registration errors
+      }
+    },
+    dispose() {
+      if (offsetUnsub) {
+        offsetUnsub();
+        offsetUnsub = null;
+      }
+    },
+  };
+}
+
+/**
+ * Classroom Cooperative Cloud Store implementing the exact same store contract as `localStore`
+ * (`getState`, `subscribe`, `onEvent`, `dispatch`, `tick`, `getMeta`) plus room lifecycle APIs.
+ */
+export function createCloudStore(options = {}) {
+  const backend = options.backend || createFirebaseRtdbBackend(options.config || FIREBASE_CONFIG);
+  const parsedBase = parseLayout(LAYOUT);
+  let settings = loadSettings();
+
+  let roomCode = null;
+  let role = null; // 'teacher' | 'student'
+  let myGroupId = null;
+  let myNickname = '셰프';
+  let localUid = null;
+  let connected = true;
+  let hadConnectedOnce = false;
+  let reconnectedFlash = false;
+
+  let roomMeta = null;
+  let roomQuizSet = null;
+  let roomMembers = {};
+  let roomGroups = {}; // teacher monitor holds all groups; student holds own group
+
+  let unsubs = [];
+  let connUnsub = null;
+
+  const listeners = new Set();
+  const eventListeners = new Set();
+  const roomListeners = new Set();
+  const connListeners = new Set();
+
+  let posSyncAccum = 0;
+  let holdSyncAccum = 0;
+  let leaderTickAccum = 0;
+  let pendingStatsPatch = { interactions: 0, served: 0, washed: 0 };
+  let statsFlushTimer = 0;
+  let lastRushEmitted = false;
+  let lastGameOverEmitted = false;
+
+  let state = {
+    ...createFreshWorld(settings, 0),
+    phase: 'title',
+    classroomMode: true,
+  };
+
+  function serverNow() {
+    return Date.now() + (backend.getServerTimeOffset ? backend.getServerTimeOffset() : 0);
+  }
+
+  function notify() {
+    state.hudVersion += 1;
+    for (const fn of listeners) fn(state);
+  }
+
+  function notifyRoom() {
+    const snap = getRoomSnapshot();
+    for (const fn of roomListeners) fn(snap);
+  }
+
+  function emit(evt) {
+    for (const fn of eventListeners) fn(evt);
+  }
+
+  function showToast(text, tone = 'info', duration = 2.2) {
+    state.toast = { text, tone, timer: duration };
+    notify();
+  }
+
+  function clearSubscriptions() {
+    for (const fn of unsubs) {
+      try { fn(); } catch { /* ignore */ }
+    }
+    unsubs = [];
+  }
+
+  function getRoomSnapshot() {
+    const now = serverNow();
+    const startAt = Number(roomMeta?.startAt) || 0;
+    const endAt = Number(roomMeta?.endAt) || 0;
+    const countdownMs = roomMeta?.status === 'playing' && startAt > now ? startAt - now : 0;
+    const timeLeftSec = roomMeta?.status === 'playing' && endAt > 0
+      ? Math.max(0, (endAt - Math.max(now, startAt)) / 1000)
+      : Number(roomMeta?.durationSec) || ROUND_DURATION;
+
+    return {
+      backendType: backend.type,
+      roomCode,
+      role,
+      myGroupId,
+      localUid,
+      connected,
+      reconnectedFlash,
+      meta: roomMeta ? deepClone(roomMeta) : null,
+      quizSet: roomQuizSet ? deepClone(roomQuizSet) : null,
+      members: deepClone(roomMembers || {}),
+      groups: deepClone(roomGroups || {}),
+      countdownMs,
+      timeLeftSec,
+    };
+  }
+
+  function syncLocalWorldFromGroup(rawGroup) {
+    if (!rawGroup) return;
+    const norm = normalizeGroupForTx(rawGroup);
+    state.stations = norm.stations;
+    state.orders = norm.orders;
+    state.pendingDirtyPlates = norm.pendingDirtyPlates;
+    state.score = norm.score;
+    state.combo = norm.combo;
+    state.maxCombo = norm.maxCombo;
+    state.servedCount = norm.servedCount;
+    state.expiredCount = norm.expiredCount;
+    state.burntCount = norm.burntCount;
+    state.washedCount = norm.washedCount;
+
+    // Merge remote players cleanly while keeping local player position smooth
+    const nextPlayers = {};
+    const existing = state.players || {};
+    for (const [uid, p] of Object.entries(norm.players)) {
+      const prev = existing[uid];
+      if (uid === localUid && prev) {
+        nextPlayers[uid] = {
+          ...prev,
+          name: p.name || prev.name,
+          color: p.color || prev.color,
+          online: p.online !== false,
+          heldItem: p.heldItem,
+          // Keep smooth local x/y during gameplay unless first sync or phase transition
+          x: state.phase === 'playing' ? prev.x : p.x,
+          y: state.phase === 'playing' ? prev.y : p.y,
+        };
+      } else if (prev) {
+        nextPlayers[uid] = {
+          ...prev,
+          name: p.name || prev.name,
+          color: p.color || prev.color,
+          online: p.online !== false,
+          heldItem: p.heldItem,
+          targetX: p.x,
+          targetY: p.y,
+          facingX: p.facingX ?? prev.facingX,
+          facingY: p.facingY ?? prev.facingY,
+          moving: Boolean(p.moving),
+        };
+      } else {
+        nextPlayers[uid] = {
+          ...makePlayer(uid, { x: p.x, y: p.y }, p.name || '셰프'),
+          color: p.color || CHEF_COLORS[0],
+          online: p.online !== false,
+          facingX: p.facingX ?? 0,
+          facingY: p.facingY ?? -1,
+          targetX: p.x,
+          targetY: p.y,
+          heldItem: p.heldItem,
+        };
+      }
+    }
+    state.players = nextPlayers;
+    state.localPlayerId = localUid;
+
+    if (norm.lastEvent && norm.lastEvent.at && norm.lastEvent.id !== state._lastEventId) {
+      state._lastEventId = norm.lastEvent.id;
+      emit(norm.lastEvent);
+    }
+  }
+
+  function syncPhaseFromMeta() {
+    if (!roomMeta) return;
+    if (roomMeta.quizTrigger) state.settings.quizTrigger = roomMeta.quizTrigger;
+    if (roomMeta.difficultyPreset && DIFFICULTY_PRESETS[roomMeta.difficultyPreset]) {
+      const preset = DIFFICULTY_PRESETS[roomMeta.difficultyPreset];
+      state.settings.difficultyPreset = roomMeta.difficultyPreset;
+      state.settings.chopTaps = preset.chopTaps;
+      state.settings.cookTime = preset.cookTime;
+      state.settings.burnGrace = preset.burnGrace;
+    }
+
+    if (roomMeta.status === 'playing') {
+      if (role === 'student' && state.phase !== 'playing') {
+        lastRushEmitted = false;
+        lastGameOverEmitted = false;
+        state.phase = 'playing';
+        state.paused = false;
+        state.isRushTime = false;
+        state.activeQuiz = null;
+        state.timeLeft = Number(roomMeta.durationSec) || ROUND_DURATION;
+        // Snap local player to synchronized spawn
+        const p = roomGroups?.[myGroupId]?.players?.[localUid];
+        if (p && state.players[localUid]) {
+          state.players[localUid].x = p.x;
+          state.players[localUid].y = p.y;
+        }
+      }
+    } else if (roomMeta.status === 'finished') {
+      if (state.phase !== 'gameover') {
+        state.phase = 'gameover';
+        state.activeQuiz = null;
+        if (!lastGameOverEmitted) {
+          lastGameOverEmitted = true;
+          emit({ type: 'gameover', score: state.score });
+        }
+      }
+    } else if (roomMeta.status === 'lobby') {
+      state.phase = 'title';
+      state.activeQuiz = null;
+    }
+  }
+
+  async function flushMemberStats() {
+    if (!roomCode || !localUid) return;
+    const p = pendingStatsPatch;
+    if (!p.interactions && !p.served && !p.washed) return;
+    const snapshotPatch = { ...p };
+    pendingStatsPatch = { interactions: 0, served: 0, washed: 0 };
+
+    await backend.runTransaction(`rooms/${roomCode}/members/${localUid}/stats`, (cur) => {
+      const next = cur ? { ...cur } : {};
+      next.quizAsked = Number(next.quizAsked) || 0;
+      next.quizCorrect = Number(next.quizCorrect) || 0;
+      next.quizFirstTry = Number(next.quizFirstTry) || 0;
+      next.quizWrong = Number(next.quizWrong) || 0;
+      next.interactions = (Number(next.interactions) || 0) + snapshotPatch.interactions;
+      next.served = (Number(next.served) || 0) + snapshotPatch.served;
+      next.washed = (Number(next.washed) || 0) + snapshotPatch.washed;
+      return next;
+    });
+  }
+
+  async function recordQuizStat(delta) {
+    if (!roomCode || !localUid) return;
+    await backend.runTransaction(`rooms/${roomCode}/members/${localUid}/stats`, (cur) => {
+      const next = cur ? { ...cur } : {};
+      next.quizAsked = (Number(next.quizAsked) || 0) + (delta.asked || 0);
+      next.quizCorrect = (Number(next.quizCorrect) || 0) + (delta.correct || 0);
+      next.quizFirstTry = (Number(next.quizFirstTry) || 0) + (delta.firstTry || 0);
+      next.quizWrong = (Number(next.quizWrong) || 0) + (delta.wrong || 0);
+      next.interactions = Number(next.interactions) || 0;
+      next.served = Number(next.served) || 0;
+      next.washed = Number(next.washed) || 0;
+      return next;
+    });
+  }
+
+  // Atomic transaction helper for station interaction on a shared group state
+  function applyGroupInteraction(group, actorId, targetKey, now, activeSettings, allowServeQuiz) {
+    const station = group.stations[targetKey];
+    const player = group.players[actorId];
+    if (!station || !player) return { changed: false };
+    const held = player.heldItem;
+    const evtId = `${now}-${Math.random().toString(36).slice(2, 6)}`;
+    let outcome = { changed: false, toast: null, event: null, stat: { interactions: 0, served: 0, washed: 0 } };
+
+    function setEvent(evt) {
+      group.lastEvent = { ...evt, id: evtId, at: now };
+      outcome.event = group.lastEvent;
+    }
+
+    function applyWork(kind, amount) {
+      if (kind === 'chop') {
+        const rule = getChopResult(station.item);
+        if (!rule) return false;
+        station.progress = clamp(station.progress + amount, 0, 1);
+        station.lastWorkedAt = now;
+        if (station.progress >= 1) {
+          station.item = makeIngredient(station.item.id, rule.nextState);
+          station.progress = 0;
+          setEvent({ type: 'chop_done', x: station.col + 0.5, y: station.row + 0.5, text: `${getItemDisplayName(station.item)} 완성!`, color: '#4CA95F' });
+        } else {
+          setEvent({ type: 'chop', x: station.col + 0.5, y: station.row + 0.5, itemId: station.item.id });
+        }
+        return true;
+      }
+      if (kind === 'mix') {
+        const rule = getMixResult(station.item);
+        if (!rule) return false;
+        station.progress = clamp(station.progress + amount, 0, 1);
+        station.lastWorkedAt = now;
+        if (station.progress >= 1) {
+          station.item = makeIngredient(station.item.id, rule.nextState);
+          station.progress = 0;
+          setEvent({ type: 'mix_done', x: station.col + 0.5, y: station.row + 0.5, text: `${getItemDisplayName(station.item)} 완성!`, color: '#D9436D' });
+        } else {
+          setEvent({ type: 'mix', x: station.col + 0.5, y: station.row + 0.5, itemId: station.item.id });
+        }
+        return true;
+      }
+      if (kind === 'wash') {
+        if (station.dirtyCount <= 0) return false;
+        station.washProgress = clamp(station.washProgress + amount, 0, 1);
+        station.lastWorkedAt = now;
+        if (station.washProgress >= 1) {
+          station.dirtyCount -= 1;
+          station.washProgress = 0;
+          group.washedCount += 1;
+          const plateStack = Object.values(group.stations).find((s) => s.type === 'plates');
+          if (plateStack) plateStack.plateCount += 1;
+          else station.plateCount += 1;
+          outcome.stat.washed += 1;
+          setEvent({ type: 'wash_done', x: station.col + 0.5, y: station.row + 0.5, text: '깨끗한 접시 +1', color: '#3A97D4' });
+        } else {
+          setEvent({ type: 'wash', x: station.col + 0.5, y: station.row + 0.5 });
+        }
+        return true;
+      }
+      return false;
+    }
+
+    switch (station.type) {
+      case 'crate': {
+        if (!held) {
+          player.heldItem = makeIngredient(station.ingredientId, 'raw');
+          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5 });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        } else if (held.kind === 'plate' && !held.dirty && station.ingredientId === 'bun') {
+          const check = canAddToPlate(held, makeIngredient('bun', 'raw'));
+          if (check.ok) {
+            held.contents.push({ id: 'bun', state: 'raw' });
+            setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '+번', color: '#E5A95C' });
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+          } else {
+            outcome.toast = { text: check.reason, tone: 'warn' };
+          }
+        }
+        break;
+      }
+
+      case 'counter': {
+        if (held && !station.item) {
+          station.item = held;
+          player.heldItem = null;
+          setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5 });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        } else if (!held && station.item) {
+          player.heldItem = station.item;
+          station.item = null;
+          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5 });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        } else if (held && station.item) {
+          if (held.kind === 'plate' && station.item.kind === 'ingredient' && canAddToPlate(held, station.item).ok) {
+            held.contents.push({ id: station.item.id, state: station.item.state });
+            station.item = null;
+            setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+          } else if (station.item.kind === 'plate' && held.kind === 'ingredient' && canAddToPlate(station.item, held).ok) {
+            station.item.contents.push({ id: held.id, state: held.state });
+            player.heldItem = null;
+            setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+          } else if (held.kind === 'plate' && station.item.kind === 'plate' && canMergePlates(held, station.item)) {
+            held.contents.push(...station.item.contents);
+            station.item.contents = [];
+            setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '합치기!', color: '#3B9A62' });
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+          }
+        }
+        break;
+      }
+
+      case 'chopping': {
+        if (!held && station.item) {
+          if (getChopResult(station.item)) {
+            const tapStep = 1 / activeSettings.chopTaps + 0.001;
+            if (applyWork('chop', tapStep)) {
+              outcome.changed = true;
+              outcome.stat.interactions = 1;
+            }
+          } else {
+            player.heldItem = station.item;
+            station.item = null;
+            station.progress = 0;
+            setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5 });
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+          }
+        } else if (held && !station.item && held.kind === 'ingredient' && getChopResult(held)) {
+          station.item = held;
+          station.progress = 0;
+          player.heldItem = null;
+          setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5 });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        } else if (held && station.item && held.kind === 'plate' && station.item.kind === 'ingredient' && canAddToPlate(held, station.item).ok) {
+          held.contents.push({ id: station.item.id, state: station.item.state });
+          station.item = null;
+          station.progress = 0;
+          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        }
+        break;
+      }
+
+      case 'mixer': {
+        if (!held && station.item) {
+          if (getMixResult(station.item)) {
+            if (applyWork('mix', MIX_TAP_STEP)) {
+              outcome.changed = true;
+              outcome.stat.interactions = 1;
+            }
+          } else {
+            player.heldItem = station.item;
+            station.item = null;
+            station.progress = 0;
+            setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5 });
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+          }
+        } else if (held && !station.item && held.kind === 'ingredient' && getMixResult(held)) {
+          station.item = held;
+          station.progress = 0;
+          player.heldItem = null;
+          setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5 });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        } else if (held && station.item && held.kind === 'plate' && station.item.kind === 'ingredient' && canAddToPlate(held, station.item).ok) {
+          held.contents.push({ id: station.item.id, state: station.item.state });
+          station.item = null;
+          station.progress = 0;
+          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        }
+        break;
+      }
+
+      case 'stove': {
+        if (!held && station.item) {
+          player.heldItem = station.item;
+          station.item = null;
+          station.cookProgress = 0;
+          station.burnProgress = 0;
+          station.cookTime = 0;
+          station.burnTime = 0;
+          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5 });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        } else if (held && !station.item && getCookResult(held)) {
+          station.item = held;
+          station.cookProgress = 0;
+          station.burnProgress = 0;
+          station.cookTime = activeSettings.cookTime;
+          station.burnTime = activeSettings.burnGrace;
+          player.heldItem = null;
+          setEvent({ type: 'cook_start', x: station.col + 0.5, y: station.row + 0.5 });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        } else if (held && station.item && held.kind === 'plate' && station.item.kind === 'ingredient' && canAddToPlate(held, station.item).ok) {
+          held.contents.push({ id: station.item.id, state: station.item.state });
+          station.item = null;
+          station.cookProgress = 0;
+          station.burnProgress = 0;
+          station.cookTime = 0;
+          station.burnTime = 0;
+          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        }
+        break;
+      }
+
+      case 'plates': {
+        if (!held && station.plateCount > 0) {
+          station.plateCount -= 1;
+          player.heldItem = makePlate(false, []);
+          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5 });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        } else if (held && held.kind === 'plate' && !held.dirty && held.contents.length === 0) {
+          station.plateCount += 1;
+          player.heldItem = null;
+          setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5 });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        } else if (held && station.plateCount > 0 && held.kind === 'ingredient' && isPlateable(held)) {
+          station.plateCount -= 1;
+          player.heldItem = makePlate(false, [{ id: held.id, state: held.state }]);
+          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '접시 담기!', color: '#3B9A62' });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        }
+        break;
+      }
+
+      case 'return': {
+        if (!held && station.dirtyCount > 0) {
+          station.dirtyCount -= 1;
+          player.heldItem = makePlate(true, []);
+          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5 });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        }
+        break;
+      }
+
+      case 'sink': {
+        if (held && held.kind === 'plate' && held.dirty) {
+          station.dirtyCount += 1;
+          player.heldItem = null;
+          setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5 });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        } else if (!held && station.dirtyCount > 0) {
+          if (applyWork('wash', WASH_TAP_STEP)) {
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+          }
+        }
+        break;
+      }
+
+      case 'serving': {
+        if (allowServeQuiz) break;
+        if (!held || held.kind !== 'plate' || held.dirty || held.contents.length === 0) break;
+        const recipe = matchPlateToRecipe(held.contents);
+        if (!recipe) break;
+        let orderIdx = -1;
+        let lowest = Infinity;
+        for (let i = 0; i < group.orders.length; i += 1) {
+          const o = group.orders[i];
+          if (o.recipeId === recipe.id && o.timeLeft < lowest) {
+            lowest = o.timeLeft;
+            orderIdx = i;
+          }
+        }
+        if (orderIdx === -1) break;
+        const [order] = group.orders.splice(orderIdx, 1);
+        player.heldItem = null;
+        group.combo += 1;
+        group.maxCombo = Math.max(group.maxCombo, group.combo);
+        group.servedCount += 1;
+        const tip = Math.round((Math.max(0, order.timeLeft) / Math.max(1, order.timeLimit)) * 35);
+        const comboBonus = Math.min(group.combo - 1, 5) * 20;
+        const endAt = Number(roomMeta?.endAt) || 0;
+        const isRush = endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD;
+        const rawTotal = order.baseScore + tip + comboBonus + (order.bonusScore || 0);
+        const pts = isRush ? Math.round(rawTotal * RUSH_MULTIPLIER) : rawTotal;
+        group.score += pts;
+        group.pendingDirtyPlates.push({ returnAt: now + DIRTY_RETURN_DELAY * 1000 });
+        setEvent({
+          type: 'serve',
+          x: station.col + 0.5,
+          y: station.row + 0.5,
+          points: pts,
+          combo: group.combo,
+          text: `+${pts}${group.combo > 1 ? ` ×${group.combo}` : ''}`,
+          color: isRush ? '#E87A24' : '#3B9A62',
+        });
+        outcome.changed = true;
+        outcome.stat.interactions = 1;
+        outcome.stat.served = 1;
+        outcome.toast = { text: `${recipe.name} 서빙! +${pts}점`, tone: 'success' };
+        if (group.orders.length === 0) {
+          group.autoOrderAt = Math.min(group.autoOrderAt || Infinity, now + AUTO_ORDER_EMPTY_DELAY * 1000);
+        }
+        break;
+      }
+
+      case 'trash': {
+        if (!held) break;
+        if (held.kind === 'plate') {
+          if (held.dirty) {
+            outcome.toast = { text: '더러운 접시는 싱크대에서 씻어주세요!', tone: 'warn' };
+          } else if (held.contents.length > 0) {
+            held.contents = [];
+            setEvent({ type: 'trash', x: station.col + 0.5, y: station.row + 0.5, text: '접시 비움', color: '#8C624A' });
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+          }
+        } else {
+          player.heldItem = null;
+          setEvent({ type: 'trash', x: station.col + 0.5, y: station.row + 0.5, text: '버림', color: '#8C624A' });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+
+    return outcome;
+  }
+
+  async function commitGroupOrder(opts = {}) {
+    if (!roomCode || !myGroupId) return null;
+    let created = null;
+    const res = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+      created = null;
+      const group = normalizeGroupForTx(raw);
+      if (group.orders.length >= MAX_ORDERS) return undefined;
+      const recipe = pickRandomRecipe(group.orders, group.orders.length === 0 && group.servedCount === 0);
+      const preset = DIFFICULTY_PRESETS[state.settings.difficultyPreset];
+      const order = createOrder(recipe, group.nextOrderUid, {
+        bonusScore: opts.bonusScore || 0,
+        bonusTime: opts.bonusTime || 0,
+        isQuizBonus: Boolean(opts.isQuizBonus),
+        orderTimeScale: preset?.orderTimeScale || 1.0,
+      });
+      group.nextOrderUid += 1;
+      group.orders.push(order);
+      if (opts.directBonusScore) {
+        group.score += opts.directBonusScore;
+      }
+      group.autoOrderAt = serverNow() + AUTO_ORDER_INTERVAL * 1000;
+      created = order;
+      return group;
+    });
+    return res.committed ? created : null;
+  }
+
+  async function commitGroupServeWithQuiz(ps, extraBonus) {
+    if (!roomCode || !myGroupId) return { ok: false };
+    let servedPoints = 0;
+    let recipeName = '';
+    const res = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+      const group = normalizeGroupForTx(raw);
+      const player = group.players[localUid];
+      const station = group.stations[ps.stationKey];
+      if (!player?.heldItem || player.heldItem.kind !== 'plate' || !station) return undefined;
+      const orderIdx = group.orders.findIndex((o) => o.uid === ps.orderUid);
+      if (orderIdx === -1) return undefined;
+      const recipe = RECIPE_MAP[ps.recipeId];
+      if (!recipe) return undefined;
+      const [order] = group.orders.splice(orderIdx, 1);
+      player.heldItem = null;
+      group.combo += 1;
+      group.maxCombo = Math.max(group.maxCombo, group.combo);
+      group.servedCount += 1;
+      const now = serverNow();
+      const tip = Math.round((Math.max(0, order.timeLeft) / Math.max(1, order.timeLimit)) * 35);
+      const comboBonus = Math.min(group.combo - 1, 5) * 20;
+      const endAt = Number(roomMeta?.endAt) || 0;
+      const isRush = endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD;
+      const rawTotal = order.baseScore + tip + comboBonus + (order.bonusScore || 0) + extraBonus;
+      servedPoints = isRush ? Math.round(rawTotal * RUSH_MULTIPLIER) : rawTotal;
+      group.score += servedPoints;
+      recipeName = recipe.name;
+      group.pendingDirtyPlates.push({ returnAt: now + DIRTY_RETURN_DELAY * 1000 });
+      group.lastEvent = {
+        id: `${now}-${Math.random().toString(36).slice(2, 6)}`,
+        at: now,
+        type: 'serve',
+        x: station.col + 0.5,
+        y: station.row + 0.5,
+        text: `+${servedPoints}`,
+        color: isRush ? '#E87A24' : '#3B9A62',
+      };
+      return group;
+    });
+    if (res.committed) {
+      pendingStatsPatch.interactions += 1;
+      pendingStatsPatch.served += 1;
+      flushMemberStats();
+      return { ok: true, points: servedPoints, recipeName };
+    }
+    return { ok: false };
+  }
+
+  async function runLeaderMaintenance() {
+    if (!roomCode || !myGroupId || !roomMeta || roomMeta.status !== 'playing') return;
+    const now = serverNow();
+    if (now < (Number(roomMeta.startAt) || 0)) return;
+    const playersObj = state.players || {};
+    const onlineIds = Object.keys(playersObj)
+      .filter((uid) => playersObj[uid].online !== false)
+      .sort();
+    if (onlineIds.length === 0 || onlineIds[0] !== localUid) return;
+
+    await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+      if (!raw) return undefined;
+      const group = normalizeGroupForTx(raw);
+      const dt = clamp((now - (group.lastTickAt || now)) / 1000, 0, 1.2);
+      if (dt < 0.05) return undefined;
+      group.lastTickAt = now;
+      let changed = true;
+
+      // Stove cook/burn
+      for (const st of Object.values(group.stations)) {
+        if (st.type !== 'stove' || !st.item) continue;
+        const rule = getCookResult(st.item);
+        if (rule) {
+          const dur = st.cookTime || state.settings.cookTime || rule.cookTime;
+          st.cookProgress = clamp(st.cookProgress + dt / dur, 0, 1);
+          if (st.cookProgress >= 1) {
+            st.item = makeIngredient(st.item.id, rule.nextState);
+            st.cookProgress = 0;
+            st.burnProgress = 0;
+            st.burnTime = state.settings.burnGrace || rule.burnTime;
+            group.lastEvent = { id: `${now}-ck`, at: now, type: 'cook_done', x: st.col + 0.5, y: st.row + 0.5, text: '조리 완성!', color: '#F2A93B' };
+          }
+        } else if (isCookedOnStove(st.item)) {
+          const bDur = st.burnTime || state.settings.burnGrace || 6.5;
+          st.burnProgress = clamp(st.burnProgress + dt / bDur, 0, 1);
+          if (st.burnProgress >= 1) {
+            st.item = makeIngredient(st.item.id, 'burnt');
+            st.burnProgress = 0;
+            group.burntCount += 1;
+            group.lastEvent = { id: `${now}-bn`, at: now, type: 'burn', x: st.col + 0.5, y: st.row + 0.5, text: '탔어요!', color: '#C83E37' };
+          }
+        }
+      }
+
+      // Dirty plates returning
+      const returnSt = Object.values(group.stations).find((s) => s.type === 'return');
+      for (let i = group.pendingDirtyPlates.length - 1; i >= 0; i -= 1) {
+        if (now >= (Number(group.pendingDirtyPlates[i].returnAt) || 0)) {
+          group.pendingDirtyPlates.splice(i, 1);
+          if (returnSt) returnSt.dirtyCount += 1;
+        }
+      }
+
+      // Order expiration
+      for (let i = group.orders.length - 1; i >= 0; i -= 1) {
+        const order = group.orders[i];
+        order.timeLeft -= dt;
+        if (order.timeLeft <= 0) {
+          group.orders.splice(i, 1);
+          group.expiredCount += 1;
+          group.combo = 0;
+          group.score = Math.max(0, group.score - EXPIRE_PENALTY);
+          if (group.orders.length === 0) {
+            group.autoOrderAt = Math.min(group.autoOrderAt || Infinity, now + AUTO_ORDER_EMPTY_DELAY * 1000);
+          }
+        }
+      }
+
+      // Auto-order cadence
+      const endAt = Number(roomMeta.endAt) || 0;
+      const isRush = endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD;
+      if (group.orders.length < MAX_ORDERS && now >= (group.autoOrderAt || 0)) {
+        const recipe = pickRandomRecipe(group.orders, group.orders.length === 0 && group.servedCount === 0);
+        const preset = DIFFICULTY_PRESETS[state.settings.difficultyPreset];
+        group.orders.push(createOrder(recipe, group.nextOrderUid, {
+          orderTimeScale: preset?.orderTimeScale || 1.0,
+        }));
+        group.nextOrderUid += 1;
+        group.autoOrderAt = now + (isRush ? AUTO_ORDER_INTERVAL_RUSH : AUTO_ORDER_INTERVAL) * 1000;
+      }
+
+      return changed ? group : undefined;
+    });
+  }
+
+  function pickQuizFromRoom() {
+    const qSet = roomQuizSet || getActiveQuizSet();
+    const q = drawQuiz(state.usedQuizIds, qSet);
+    if (q?.id) {
+      state.usedQuizIds.push(q.id);
+      if (state.usedQuizIds.length >= 40) state.usedQuizIds = [q.id];
+    }
+    return q;
+  }
+
+  async function handleInteractPressCloud() {
+    if (!roomCode || !myGroupId || state.phase !== 'playing' || state.paused || state.activeQuiz) return;
+    if (serverNow() < (Number(roomMeta?.startAt) || 0)) return;
+    const player = state.players[localUid];
+    if (!player) return;
+
+    const targetKey = findTargetStationKey(state, player);
+    player.targetStationKey = targetKey;
+    if (!targetKey) return;
+
+    // Gate serve bell behind quiz locally before atomic serve transaction
+    const localStation = state.stations[targetKey];
+    if (
+      localStation?.type === 'serving'
+      && (state.settings.quizTrigger === 'serve' || state.settings.quizTrigger === 'both')
+      && player.heldItem?.kind === 'plate'
+      && !player.heldItem.dirty
+    ) {
+      const recipe = matchPlateToRecipe(player.heldItem.contents);
+      const matchOrder = recipe && state.orders.find((o) => o.recipeId === recipe.id);
+      if (recipe && matchOrder) {
+        const quiz = pickQuizFromRoom();
+        player.moveX = 0;
+        player.moveY = 0;
+        player.moving = false;
+        player.holdingInteract = false;
+        state.activeQuiz = {
+          mode: 'serve',
+          quiz,
+          attempts: 0,
+          wrongIndices: [],
+          solved: false,
+          firstTryCorrect: false,
+          feedbackMessage: '',
+          spawnedOrderName: '',
+          servedSummary: '',
+          earnedBonusScore: 0,
+          grantedSpeedBuff: false,
+          pendingServe: {
+            actorId: localUid,
+            stationKey: targetKey,
+            orderUid: matchOrder.uid,
+            recipeId: recipe.id,
+          },
+        };
+        notify();
+        return;
+      }
+    }
+
+    let lastOutcome = null;
+    const txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+      lastOutcome = null;
+      if (!raw) return undefined;
+      const group = normalizeGroupForTx(raw);
+      const out = applyGroupInteraction(
+        group,
+        localUid,
+        targetKey,
+        serverNow(),
+        state.settings,
+        false,
+      );
+      lastOutcome = out;
+      if (!out.changed) return undefined;
+      return group;
+    });
+
+    if (txRes.committed && lastOutcome?.stat) {
+      pendingStatsPatch.interactions += lastOutcome.stat.interactions || 0;
+      pendingStatsPatch.served += lastOutcome.stat.served || 0;
+      pendingStatsPatch.washed += lastOutcome.stat.washed || 0;
+    }
+    if (lastOutcome?.toast) {
+      showToast(lastOutcome.toast.text, lastOutcome.toast.tone, 2.0);
+    }
+  }
+
+  async function handleHoldWorkPulse(dt) {
+    if (!roomCode || !myGroupId || state.phase !== 'playing' || state.paused || state.activeQuiz) return;
+    const player = state.players[localUid];
+    if (!player || !player.holdingInteract || player.heldItem || !player.targetStationKey) return;
+    const st = state.stations[player.targetStationKey];
+    if (!st) return;
+    const canChop = st.type === 'chopping' && st.item && getChopResult(st.item);
+    const canMix = st.type === 'mixer' && st.item && getMixResult(st.item);
+    const canWash = st.type === 'sink' && st.dirtyCount > 0;
+    if (!canChop && !canMix && !canWash) return;
+
+    let didWash = false;
+    const txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+      didWash = false;
+      if (!raw) return undefined;
+      const group = normalizeGroupForTx(raw);
+      const gSt = group.stations[player.targetStationKey];
+      const now = serverNow();
+      if (!gSt) return undefined;
+      if (canChop && getChopResult(gSt.item)) {
+        const rate = 1 / (state.settings.chopTaps * 0.34);
+        gSt.progress = clamp(gSt.progress + dt * rate, 0, 1);
+        gSt.lastWorkedAt = now;
+        if (gSt.progress >= 1) {
+          gSt.item = makeIngredient(gSt.item.id, getChopResult(gSt.item).nextState);
+          gSt.progress = 0;
+          group.lastEvent = { id: `${now}-chd`, at: now, type: 'chop_done', x: gSt.col + 0.5, y: gSt.row + 0.5, text: '손질 완성!', color: '#4CA95F' };
+        }
+        return group;
+      }
+      if (canMix && getMixResult(gSt.item)) {
+        gSt.progress = clamp(gSt.progress + dt * MIX_HOLD_RATE, 0, 1);
+        gSt.lastWorkedAt = now;
+        if (gSt.progress >= 1) {
+          gSt.item = makeIngredient(gSt.item.id, getMixResult(gSt.item).nextState);
+          gSt.progress = 0;
+          group.lastEvent = { id: `${now}-mxd`, at: now, type: 'mix_done', x: gSt.col + 0.5, y: gSt.row + 0.5, text: '믹서 완성!', color: '#D9436D' };
+        }
+        return group;
+      }
+      if (canWash && gSt.dirtyCount > 0) {
+        gSt.washProgress = clamp(gSt.washProgress + dt * WASH_HOLD_RATE, 0, 1);
+        gSt.lastWorkedAt = now;
+        if (gSt.washProgress >= 1) {
+          gSt.dirtyCount -= 1;
+          gSt.washProgress = 0;
+          group.washedCount += 1;
+          const ps = Object.values(group.stations).find((s) => s.type === 'plates');
+          if (ps) ps.plateCount += 1;
+          didWash = true;
+          group.lastEvent = { id: `${now}-wsd`, at: now, type: 'wash_done', x: gSt.col + 0.5, y: gSt.row + 0.5, text: '깨끗한 접시 +1', color: '#3A97D4' };
+        }
+        return group;
+      }
+      return undefined;
+    });
+    if (txRes.committed && didWash) {
+      pendingStatsPatch.washed += 1;
+    }
+  }
+
+  function dispatch(action) {
+    if (!action || !action.type) return;
+    const payload = action.payload || {};
+
+    switch (action.type) {
+      case 'SET_PLAYER_INPUT': {
+        const pl = state.players[localUid];
+        if (!pl) break;
+        const mx = Number.isFinite(payload.moveX) ? payload.moveX : 0;
+        const my = Number.isFinite(payload.moveY) ? payload.moveY : 0;
+        const mag = Math.hypot(mx, my);
+        pl.moveX = mag > 1 ? mx / mag : mx;
+        pl.moveY = mag > 1 ? my / mag : my;
+        break;
+      }
+
+      case 'INTERACT_PRESS': {
+        handleInteractPressCloud();
+        break;
+      }
+
+      case 'INTERACT_HOLD': {
+        const pl = state.players[localUid];
+        if (!pl) break;
+        pl.holdingInteract = Boolean(payload.active);
+        if (!pl.holdingInteract) pl.workingStationKey = null;
+        break;
+      }
+
+      case 'OPEN_ORDER_QUIZ': {
+        if (state.phase !== 'playing' || state.paused || state.activeQuiz) break;
+        if (serverNow() < (Number(roomMeta?.startAt) || 0)) break;
+        if (state.orders.length >= MAX_ORDERS) {
+          showToast('주문 카드가 이미 최대(3개)예요! 먼저 서빙해 주세요.', 'warn', 2.0);
+          break;
+        }
+        if (state.settings.quizTrigger === 'serve') {
+          commitGroupOrder();
+          break;
+        }
+        const quiz = pickQuizFromRoom();
+        const pl = state.players[localUid];
+        if (pl) {
+          pl.moveX = 0;
+          pl.moveY = 0;
+          pl.moving = false;
+          pl.holdingInteract = false;
+        }
+        state.activeQuiz = {
+          mode: 'order',
+          quiz,
+          attempts: 0,
+          wrongIndices: [],
+          solved: false,
+          firstTryCorrect: false,
+          feedbackMessage: '',
+          spawnedOrderName: '',
+          servedSummary: '',
+          earnedBonusScore: 0,
+          grantedSpeedBuff: false,
+          pendingServe: null,
+        };
+        notify();
+        break;
+      }
+
+      case 'SUBMIT_QUIZ_ANSWER': {
+        const aq = state.activeQuiz;
+        if (!aq || aq.solved) break;
+        const idx = Number(payload.choiceIndex);
+        if (!Number.isInteger(idx) || idx < 0 || idx > 3 || aq.wrongIndices.includes(idx)) break;
+
+        if (idx !== aq.quiz.answerIndex) {
+          aq.attempts += 1;
+          aq.wrongIndices.push(idx);
+          state.quizStats.wrongAttempts += 1;
+          aq.feedbackMessage = '아쉬워요! 다른 보기를 골라 다시 도전해 보세요.';
+          recordQuizStat({ wrong: 1 });
+          emit({ type: 'quiz_fail', text: '다시 도전!' });
+          notify();
+          break;
+        }
+
+        aq.solved = true;
+        aq.firstTryCorrect = aq.attempts === 0;
+        state.quizStats.asked += 1;
+        state.quizStats.correct += 1;
+        recordQuizStat({ asked: 1, correct: 1, firstTry: aq.firstTryCorrect ? 1 : 0 });
+
+        const pl = state.players[localUid];
+        if (aq.firstTryCorrect) {
+          state.quizStats.firstTryCorrect += 1;
+          aq.earnedBonusScore = QUIZ_BONUS_SCORE;
+          if (pl) {
+            pl.speedBuffTimer = QUIZ_SPEED_BUFF_DURATION;
+            aq.grantedSpeedBuff = true;
+          }
+        }
+
+        if (aq.mode === 'order') {
+          commitGroupOrder({
+            directBonusScore: aq.firstTryCorrect ? QUIZ_BONUS_SCORE : 0,
+            bonusTime: aq.firstTryCorrect ? QUIZ_BONUS_TIME : 0,
+            isQuizBonus: aq.firstTryCorrect,
+          }).then((order) => {
+            if (state.activeQuiz && order) {
+              state.activeQuiz.spawnedOrderName = order.name;
+              notify();
+            }
+          });
+          aq.feedbackMessage = aq.firstTryCorrect
+            ? `첫 시도 정답! +${QUIZ_BONUS_SCORE}점 · 스피드 업 ${QUIZ_SPEED_BUFF_DURATION}초!`
+            : '정답이에요!';
+        } else if (aq.mode === 'serve' && aq.pendingServe) {
+          commitGroupServeWithQuiz(aq.pendingServe, aq.firstTryCorrect ? QUIZ_BONUS_SCORE : 0).then((res) => {
+            if (state.activeQuiz) {
+              state.activeQuiz.servedSummary = res.ok
+                ? `${res.recipeName} 서빙 완료! +${res.points}점`
+                : '다른 모둠원이 이미 해당 주문을 서빙했어요.';
+              notify();
+            }
+          });
+          aq.feedbackMessage = aq.firstTryCorrect
+            ? `첫 시도 정답! 보너스 +${QUIZ_BONUS_SCORE}점 & 스피드 업!`
+            : '정답이에요! 서빙이 완료되었습니다.';
+        }
+
+        emit({ type: 'quiz_ok', firstTry: aq.firstTryCorrect });
+        notify();
+        break;
+      }
+
+      case 'CLOSE_QUIZ': {
+        if (!state.activeQuiz) break;
+        state.activeQuiz = null;
+        notify();
+        break;
+      }
+
+      case 'UPDATE_SETTINGS': {
+        const next = sanitizeSettings({ ...state.settings, ...payload });
+        state.settings = next;
+        notify();
+        break;
+      }
+
+      case 'PAUSE_GAME':
+      case 'RESUME_GAME': {
+        // Classroom games run on shared clock; modal opens locally without freezing teammates
+        notify();
+        break;
+      }
+
+      case 'RETURN_TO_TITLE': {
+        leaveRoom();
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  function tick(rawDt) {
+    const dt = clamp(Number(rawDt) || 0, 0, 0.05);
+    if (dt <= 0 || !roomMeta) return;
+
+    if (roomMeta.status === 'playing') {
+      const now = serverNow();
+      const startAt = Number(roomMeta.startAt) || 0;
+      const endAt = Number(roomMeta.endAt) || 0;
+      if (endAt > 0) {
+        const nextLeft = Math.max(0, (endAt - Math.max(now, startAt)) / 1000);
+        if (Math.ceil(nextLeft) !== Math.ceil(state.timeLeft)) {
+          state.timeLeft = nextLeft;
+          notify();
+        } else {
+          state.timeLeft = nextLeft;
+        }
+        if (!lastRushEmitted && state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0) {
+          lastRushEmitted = true;
+          state.isRushTime = true;
+          state.rushBannerTimer = 3.2;
+          emit({ type: 'rush' });
+          notify();
+        }
+        if (state.rushBannerTimer > 0) {
+          state.rushBannerTimer = Math.max(0, state.rushBannerTimer - dt);
+        }
+        if (now >= endAt && state.phase === 'playing') {
+          state.phase = 'gameover';
+          state.activeQuiz = null;
+          lastGameOverEmitted = true;
+          emit({ type: 'gameover', score: state.score });
+          notify();
+          notifyRoom();
+        }
+      }
+    }
+
+    if (role !== 'student' || state.phase !== 'playing') return;
+    const now = serverNow();
+    const inCountdown = now < (Number(roomMeta.startAt) || 0);
+
+    // Move local chef smoothly at 60Hz
+    const me = state.players[localUid];
+    if (me && !inCountdown && !state.activeQuiz) {
+      if (me.speedBuffTimer > 0) {
+        me.speedBuffTimer = Math.max(0, me.speedBuffTimer - dt);
+      }
+      const speedMult = me.speedBuffTimer > 0 ? QUIZ_SPEED_BUFF_MULTIPLIER : 1.0;
+      const mag = Math.hypot(me.moveX, me.moveY);
+      if (mag > 0.05) {
+        const scale = Math.min(mag, 1);
+        const nx = me.moveX / mag;
+        const ny = me.moveY / mag;
+        me.facingX = nx;
+        me.facingY = ny;
+        me.moving = true;
+        me.walkPhase += dt * (8 + 5 * scale);
+        const sx = nx * PLAYER_SPEED * speedMult * scale * dt;
+        const sy = ny * PLAYER_SPEED * speedMult * scale * dt;
+        if (!collidesWithWorld(state, me.x + sx, me.y)) me.x += sx;
+        if (!collidesWithWorld(state, me.x, me.y + sy)) me.y += sy;
+      } else {
+        me.moving = false;
+      }
+
+      const prevTarget = me.targetStationKey;
+      me.targetStationKey = findTargetStationKey(state, me);
+      if (me.targetStationKey !== prevTarget) notify();
+
+      // Throttle local position writes (~80ms) — never touches heldItem!
+      posSyncAccum += dt;
+      if (posSyncAccum >= 0.08 && roomCode && myGroupId) {
+        posSyncAccum = 0;
+        backend.update(`rooms/${roomCode}/groups/${myGroupId}/players/${localUid}`, {
+          x: Number(me.x.toFixed(3)),
+          y: Number(me.y.toFixed(3)),
+          facingX: Number(me.facingX.toFixed(2)),
+          facingY: Number(me.facingY.toFixed(2)),
+          moving: me.moving,
+          updatedAt: now,
+        });
+      }
+
+      // Throttled hold-to-work pulse (~180ms)
+      if (me.holdingInteract) {
+        holdSyncAccum += dt;
+        if (holdSyncAccum >= 0.18) {
+          const pulseDt = holdSyncAccum;
+          holdSyncAccum = 0;
+          handleHoldWorkPulse(pulseDt);
+        }
+      } else {
+        holdSyncAccum = 0;
+      }
+    }
+
+    // Interpolate remote teammates smoothly
+    for (const [uid, pl] of Object.entries(state.players)) {
+      if (uid === localUid) continue;
+      if (typeof pl.targetX === 'number' && typeof pl.targetY === 'number') {
+        pl.x += (pl.targetX - pl.x) * Math.min(1, dt * 12);
+        pl.y += (pl.targetY - pl.y) * Math.min(1, dt * 12);
+        if (pl.moving) pl.walkPhase += dt * 10;
+      }
+    }
+
+    // Flush throttled participation stats
+    statsFlushTimer += dt;
+    if (statsFlushTimer >= 1.2) {
+      statsFlushTimer = 0;
+      flushMemberStats();
+    }
+
+    // Elected group leader maintenance (stove, dirty plates, order timers)
+    leaderTickAccum += dt;
+    if (leaderTickAccum >= 0.42) {
+      leaderTickAccum = 0;
+      runLeaderMaintenance();
+    }
+
+    if (state.toast) {
+      state.toast.timer -= dt;
+      if (state.toast.timer <= 0) {
+        state.toast = null;
+        notify();
+      }
+    }
+  }
+
+  async function connect() {
+    localUid = await backend.signIn();
+    if (!connUnsub) {
+      connUnsub = backend.subscribeConnected((isOnline) => {
+        const wasOffline = !connected;
+        connected = isOnline;
+        if (isOnline) {
+          if (hadConnectedOnce && wasOffline) {
+            reconnectedFlash = true;
+            setTimeout(() => {
+              reconnectedFlash = false;
+              for (const fn of connListeners) fn({ connected, reconnected: false });
+            }, 2200);
+          }
+          hadConnectedOnce = true;
+        }
+        for (const fn of connListeners) fn({ connected, reconnected: isOnline && wasOffline && hadConnectedOnce });
+        notifyRoom();
+      });
+    }
+    return localUid;
+  }
+
+  async function createRoom({ teacherName = '선생님', groupCount = 4, maxPerGroup = 4, durationSec = 180, quizSet = null, quizTrigger = 'order', difficultyPreset = 'normal' } = {}) {
+    await connect();
+    clearSubscriptions();
+
+    let code = generateRoomCode(6);
+    for (let i = 0; i < 6; i += 1) {
+      const existing = await backend.get(`rooms/${code}/meta`);
+      if (!existing) break;
+      code = generateRoomCode(6);
+    }
+
+    const gc = clamp(Math.round(Number(groupCount) || 4), 1, 6);
+    const mp = clamp(Math.round(Number(maxPerGroup) || 4), 2, 5);
+    const dur = clamp(Math.round(Number(durationSec) || 180), 60, 600);
+    const qSet = quizSet || getActiveQuizSet();
+    const now = serverNow();
+
+    const groups = {};
+    for (let i = 1; i <= gc; i += 1) {
+      const gid = `g${i}`;
+      groups[gid] = buildInitialGroupState(gid, `${i}모둠`, null, { difficultyPreset }, now);
+    }
+
+    const meta = {
+      roomCode: code,
+      hostUid: localUid,
+      teacherName: String(teacherName || '선생님').slice(0, 20),
+      status: 'lobby', // 'lobby' | 'playing' | 'finished'
+      groupCount: gc,
+      maxPerGroup: mp,
+      durationSec: dur,
+      quizTrigger: ['order', 'serve', 'both'].includes(quizTrigger) ? quizTrigger : 'order',
+      difficultyPreset: DIFFICULTY_PRESETS[difficultyPreset] ? difficultyPreset : 'normal',
+      startAt: 0,
+      endAt: 0,
+      createdAt: now,
+    };
+
+    const roomData = {
+      meta,
+      quizSet: {
+        id: qSet.id,
+        title: qSet.title,
+        questions: qSet.questions,
+      },
+      members: {
+        [localUid]: {
+          uid: localUid,
+          name: meta.teacherName,
+          role: 'teacher',
+          groupId: null,
+          online: true,
+          joinedAt: now,
+        },
+      },
+      groups,
+    };
+
+    await backend.set(`rooms/${code}`, roomData);
+    backend.setDisconnectOffline(`rooms/${code}/members/${localUid}`);
+
+    roomCode = code;
+    role = 'teacher';
+    myGroupId = null;
+    roomMeta = meta;
+    roomQuizSet = roomData.quizSet;
+    roomMembers = roomData.members;
+    roomGroups = groups;
+
+    unsubs.push(
+      backend.subscribe(`rooms/${code}`, (snap) => {
+        if (!snap) return;
+        roomMeta = snap.meta || null;
+        roomQuizSet = snap.quizSet || null;
+        roomMembers = snap.members || {};
+        roomGroups = snap.groups || {};
+        syncPhaseFromMeta();
+        notifyRoom();
+      }),
+    );
+
+    return { ok: true, roomCode: code, room: getRoomSnapshot() };
+  }
+
+  async function lookupRoom(rawCode) {
+    const code = String(rawCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (code.length !== 6) {
+      return { ok: false, error: '6자리 방 코드를 정확히 입력해 주세요.' };
+    }
+    await connect();
+    const room = await backend.get(`rooms/${code}`);
+    if (!room || !room.meta) {
+      return { ok: false, error: `'${code}' 방을 찾을 수 없습니다.` };
+    }
+    if (room.meta.status === 'finished') {
+      return { ok: false, error: '이미 종료된 학급방입니다.' };
+    }
+    if (room.meta.status === 'playing') {
+      return { ok: false, error: '이미 게임이 시작된 방입니다. 다음 라운드 대기실에서 입장해 주세요.' };
+    }
+    return { ok: true, roomCode: code, meta: room.meta, groups: room.groups || {}, members: room.members || {} };
+  }
+
+  async function joinRoom({ roomCode: rawCode, nickname, groupId }) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    const cleanName = String(nickname || '').trim().slice(0, 12) || '학생 셰프';
+    await connect();
+    clearSubscriptions();
+
+    let joinError = null;
+    const res = await backend.runTransaction(`rooms/${code}`, (room) => {
+      joinError = null;
+      if (!room || !room.meta) {
+        joinError = '존재하지 않는 방 코드입니다.';
+        return undefined;
+      }
+      if (room.meta.status === 'finished') {
+        joinError = '이미 종료된 학급방입니다.';
+        return undefined;
+      }
+      if (room.meta.status === 'playing') {
+        joinError = '이미 게임이 시작된 방입니다. 다음 라운드 대기실에서 입장해 주세요.';
+        return undefined;
+      }
+      if (!room.groups || !room.groups[groupId]) {
+        joinError = '선택한 모둠을 찾을 수 없습니다.';
+        return undefined;
+      }
+      const grp = room.groups[groupId];
+      if (!grp.players) grp.players = {};
+      const currentCount = Object.keys(grp.players).filter((id) => id !== localUid).length;
+      if (currentCount >= (Number(room.meta.maxPerGroup) || 5)) {
+        joinError = '선택한 모둠 인원이 가득 찼습니다.';
+        return undefined;
+      }
+      // Remove from previous group if re-joining
+      for (const [gid, gObj] of Object.entries(room.groups)) {
+        if (gid !== groupId && gObj?.players?.[localUid]) {
+          delete gObj.players[localUid];
+        }
+      }
+      const slotIdx = Object.keys(grp.players).filter((id) => id !== localUid).length;
+      const offset = GROUP_SPAWN_OFFSETS[slotIdx % GROUP_SPAWN_OFFSETS.length];
+      const color = CHEF_COLORS[slotIdx % CHEF_COLORS.length];
+      const now = serverNow();
+
+      grp.players[localUid] = {
+        id: localUid,
+        name: cleanName,
+        color,
+        online: true,
+        x: parsedBase.spawn.x + offset[0],
+        y: parsedBase.spawn.y + offset[1],
+        facingX: 0,
+        facingY: -1,
+        moving: false,
+        heldItem: null,
+        updatedAt: now,
+      };
+      if (!room.members) room.members = {};
+      const existingMember = room.members[localUid];
+      room.members[localUid] = {
+        uid: localUid,
+        name: cleanName,
+        role: 'student',
+        groupId,
+        color,
+        online: true,
+        joinedAt: existingMember?.joinedAt || now,
+        stats: existingMember?.stats || {
+          quizAsked: 0,
+          quizCorrect: 0,
+          quizFirstTry: 0,
+          quizWrong: 0,
+          interactions: 0,
+          served: 0,
+          washed: 0,
+        },
+      };
+      return room;
+    });
+
+    if (!res.committed) {
+      return { ok: false, error: joinError || '입장할 수 없습니다. 다시 시도해 주세요.' };
+    }
+
+    roomCode = code;
+    role = 'student';
+    myGroupId = groupId;
+    myNickname = cleanName;
+    roomMeta = res.value.meta;
+    roomQuizSet = res.value.quizSet;
+    roomMembers = res.value.members || {};
+
+    // Keep lightweight shells for all groups so students see full lobby cards & can switch groups
+    const nextGroups = {};
+    for (const [gid, gObj] of Object.entries(res.value.groups || {})) {
+      if (gid === groupId) {
+        nextGroups[gid] = gObj;
+      } else {
+        nextGroups[gid] = {
+          id: gObj?.id || gid,
+          name: gObj?.name || gid,
+          players: deepClone(gObj?.players || {}),
+        };
+      }
+    }
+    roomGroups = nextGroups;
+
+    function rebuildOtherGroupRosters(membersMap) {
+      const counts = {};
+      for (const gid of Object.keys(roomGroups)) {
+        if (gid !== groupId) counts[gid] = {};
+      }
+      for (const [uid, m] of Object.entries(membersMap || {})) {
+        if (!m || m.role !== 'student' || !m.groupId || m.groupId === groupId) continue;
+        if (!counts[m.groupId]) continue;
+        counts[m.groupId][uid] = {
+          id: uid,
+          name: m.name || '학생',
+          color: m.color || CHEF_COLORS[0],
+          online: m.online !== false,
+        };
+      }
+      for (const [gid, playersMap] of Object.entries(counts)) {
+        roomGroups[gid] = {
+          ...roomGroups[gid],
+          players: playersMap,
+        };
+      }
+    }
+
+    backend.setDisconnectOffline(`rooms/${code}/members/${localUid}`);
+    backend.setDisconnectOffline(`rooms/${code}/groups/${groupId}/players/${localUid}`);
+
+    syncLocalWorldFromGroup(res.value.groups[groupId]);
+    syncPhaseFromMeta();
+
+    unsubs.push(
+      backend.subscribe(`rooms/${code}/meta`, (meta) => {
+        if (!meta) return;
+        roomMeta = meta;
+        syncPhaseFromMeta();
+        notify();
+        notifyRoom();
+      }),
+      backend.subscribe(`rooms/${code}/quizSet`, (qSet) => {
+        if (qSet) roomQuizSet = qSet;
+      }),
+      backend.subscribe(`rooms/${code}/members`, (members) => {
+        if (members) {
+          roomMembers = members;
+          rebuildOtherGroupRosters(members);
+        }
+        notifyRoom();
+      }),
+      backend.subscribe(`rooms/${code}/groups/${groupId}`, (grp) => {
+        if (!grp) return;
+        roomGroups[groupId] = grp;
+        syncLocalWorldFromGroup(grp);
+        notify();
+        notifyRoom();
+      }),
+    );
+
+    return { ok: true, roomCode: code, groupId, room: getRoomSnapshot() };
+  }
+
+  async function switchGroup(newGroupId) {
+    if (!roomCode || role !== 'student' || roomMeta?.status !== 'lobby') {
+      return { ok: false, error: '대기실에서만 모둠을 변경할 수 있습니다.' };
+    }
+    return joinRoom({ roomCode, nickname: myNickname, groupId: newGroupId });
+  }
+
+  async function startRoomGame() {
+    if (!roomCode || role !== 'teacher') return { ok: false };
+    const now = serverNow();
+    const dur = Number(roomMeta?.durationSec) || ROUND_DURATION;
+    const startAt = now + 2500;
+    const endAt = startAt + dur * 1000;
+
+    await backend.runTransaction(`rooms/${roomCode}`, (room) => {
+      if (!room || !room.meta) return undefined;
+      room.meta.status = 'playing';
+      room.meta.startAt = startAt;
+      room.meta.endAt = endAt;
+      const presetSettings = {
+        difficultyPreset: room.meta.difficultyPreset || 'normal',
+      };
+      if (room.groups) {
+        for (const [gid, gObj] of Object.entries(room.groups)) {
+          room.groups[gid] = buildInitialGroupState(gid, gObj.name || gid, gObj.players, presetSettings, startAt);
+        }
+      }
+      return room;
+    });
+    return { ok: true, startAt, endAt };
+  }
+
+  async function endRoomGame() {
+    if (!roomCode || role !== 'teacher') return { ok: false };
+    await backend.update(`rooms/${roomCode}/meta`, { status: 'finished', endAt: serverNow() });
+    return { ok: true };
+  }
+
+  async function leaveRoom() {
+    if (roomCode && localUid) {
+      await flushMemberStats();
+      try {
+        await backend.update(`rooms/${roomCode}/members/${localUid}`, { online: false });
+        if (myGroupId) {
+          await backend.update(`rooms/${roomCode}/groups/${myGroupId}/players/${localUid}`, { online: false });
+        }
+      } catch {
+        // Ignore offline cleanup errors
+      }
+    }
+    clearSubscriptions();
+    roomCode = null;
+    role = null;
+    myGroupId = null;
+    roomMeta = null;
+    roomQuizSet = null;
+    roomMembers = {};
+    roomGroups = {};
+    state = { ...createFreshWorld(settings, 0), phase: 'title', classroomMode: true };
+    notifyRoom();
+    notify();
+  }
+
+  return {
+    // Store adapter contract
+    getState() {
+      return state;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    onEvent(listener) {
+      eventListeners.add(listener);
+      return () => eventListeners.delete(listener);
+    },
+    dispatch,
+    tick,
+    getMeta() {
+      return {
+        adapter: 'cloudStore',
+        mode: backend.type === 'memory' ? 'cloud-demo' : 'cloud',
+        roomCode,
+        role,
+        groupId: myGroupId,
+        connected,
+        multiChefReady: true,
+      };
+    },
+    // Classroom lifecycle APIs
+    connect,
+    createRoom,
+    lookupRoom,
+    joinRoom,
+    switchGroup,
+    startRoomGame,
+    endRoomGame,
+    leaveRoom,
+    getRoomSnapshot,
+    getServerNow: serverNow,
+    onRoomChange(fn) {
+      roomListeners.add(fn);
+      return () => roomListeners.delete(fn);
+    },
+    onConnectionChange(fn) {
+      connListeners.add(fn);
+      return () => connListeners.delete(fn);
+    },
+  };
+}
+
+function csvCell(val) {
+  const s = String(val ?? '');
+  if (/[",\n\r]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+/**
+ * Export per-student accuracy & participation CSV string (with UTF-8 BOM for Excel Korean support).
+ */
+export function buildClassroomCsv(roomSnapshot) {
+  const code = roomSnapshot?.roomCode || '';
+  const groups = roomSnapshot?.groups || {};
+  const members = Object.values(roomSnapshot?.members || {})
+    .filter((m) => m && m.role === 'student')
+    .sort((a, b) => String(a.groupId || '').localeCompare(String(b.groupId || '')) || String(a.name || '').localeCompare(String(b.name || '')));
+
+  const header = [
+    '방코드',
+    '모둠',
+    '닉네임',
+    '퀴즈시도',
+    '퀴즈정답',
+    '첫시도정답',
+    '정답률(%)',
+    '오답횟수',
+    '참여액션수',
+    '서빙기여',
+    '설거지기여',
+    '모둠최종점수',
+    '모둠완성요리수',
+  ];
+
+  const rows = [header.map(csvCell).join(',')];
+  for (const m of members) {
+    const g = groups[m.groupId] || {};
+    const stats = m.stats || {};
+    const asked = Number(stats.quizAsked) || 0;
+    const correct = Number(stats.quizCorrect) || 0;
+    const firstTry = Number(stats.quizFirstTry) || 0;
+    const wrong = Number(stats.quizWrong) || 0;
+    const totalAttempts = asked + wrong;
+    const accuracy = totalAttempts > 0 ? ((correct / totalAttempts) * 100).toFixed(1) : '0.0';
+    rows.push([
+      code,
+      g.name || m.groupId || '',
+      m.name || '',
+      asked,
+      correct,
+      firstTry,
+      accuracy,
+      wrong,
+      Number(stats.interactions) || 0,
+      Number(stats.served) || 0,
+      Number(stats.washed) || 0,
+      Number(g.score) || 0,
+      Number(g.servedCount) || 0,
+    ].map(csvCell).join(','));
+  }
+
+  return `\uFEFF${rows.join('\r\n')}`;
+}

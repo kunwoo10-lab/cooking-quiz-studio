@@ -343,6 +343,14 @@ export function createRenderer3D(canvas, options = {}) {
     speedRing: trackMat(new THREE.MeshBasicMaterial({ color: 0x44bef5, transparent: true, opacity: 0.85, depthWrite: false })),
   };
 
+  const collarMaterials = {
+    '#D95B38': mat.chefCollar,
+    '#2D88C4': trackMat(new THREE.MeshLambertMaterial({ color: 0x2d88c4 })),
+    '#3B9A62': trackMat(new THREE.MeshLambertMaterial({ color: 0x3b9a62 })),
+    '#E59A24': trackMat(new THREE.MeshLambertMaterial({ color: 0xe59a24 })),
+    '#B84B84': trackMat(new THREE.MeshLambertMaterial({ color: 0xb84b84 })),
+  };
+
   const particleMaterials = {
     cream: trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff })),
     smoke: trackMat(new THREE.MeshBasicMaterial({ color: 0x524743 })),
@@ -748,7 +756,7 @@ export function createRenderer3D(canvas, options = {}) {
     root.add(body);
     scene.add(root);
 
-    rig = { root, body, shadow, speedRing, heldSlot };
+    rig = { root, body, collar, shadow, speedRing, heldSlot };
     chefRigs.set(id, rig);
     return rig;
   }
@@ -780,9 +788,10 @@ export function createRenderer3D(canvas, options = {}) {
     p.mesh.visible = true;
   }
 
-  // === 8. Projected HTML Overlay Pools (crisp Korean popups & badges) ===
+  // === 8. Projected HTML Overlay Pools (crisp Korean popups, badges & chef names) ===
   const popupPool = [];
   const badgePool = [];
+  const namePool = [];
   if (fxLayer) {
     fxLayer.innerHTML = '';
     for (let i = 0; i < MAX_POPUPS; i += 1) {
@@ -796,6 +805,12 @@ export function createRenderer3D(canvas, options = {}) {
       el.className = 'world-fx-badge hidden';
       fxLayer.appendChild(el);
       badgePool.push(el);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      const el = document.createElement('span');
+      el.className = 'world-fx-name hidden';
+      fxLayer.appendChild(el);
+      namePool.push(el);
     }
   }
   let popupCursor = 0;
@@ -926,7 +941,7 @@ export function createRenderer3D(canvas, options = {}) {
     animTime += dt;
     steamTimer -= dt;
 
-    const primaryPlayer = state.players.p1 || Object.values(state.players)[0];
+    const primaryPlayer = state.players[state.localPlayerId] || state.players.p1 || Object.values(state.players)[0];
     const targetKey = state.phase === 'playing' ? primaryPlayer?.targetStationKey : null;
 
     if (targetKey && state.stations[targetKey]) {
@@ -1054,10 +1069,19 @@ export function createRenderer3D(canvas, options = {}) {
       badgePool[i].classList.add('hidden');
     }
 
-    // Update chef rigs
+    // Update chef rigs & projected multi-chef names
+    const activeIds = new Set(Object.keys(state.players));
+    for (const [rid, rig] of chefRigs.entries()) {
+      rig.root.visible = activeIds.has(rid);
+    }
+    const showNames = activeIds.size > 1;
+    let nameIdx = 0;
+
     for (const [id, pl] of Object.entries(state.players)) {
       const rig = getOrCreateChefRig(id);
+      rig.root.visible = true;
       rig.root.position.set(pl.x, 0, pl.y);
+      rig.collar.material = collarMaterials[pl.color] || mat.chefCollar;
       const bob = pl.moving ? Math.abs(Math.sin(pl.walkPhase)) * 0.09 : Math.sin(animTime * 2.5) * 0.015;
       rig.body.position.y = bob;
       // Local +X is forward in chef body; map (facingX, facingY) -> Three.js (x, z)
@@ -1074,6 +1098,17 @@ export function createRenderer3D(canvas, options = {}) {
       } else {
         rig.speedRing.visible = false;
       }
+
+      if (showNames && pl.name && nameIdx < namePool.length) {
+        const tag = namePool[nameIdx++];
+        tag.textContent = pl.name;
+        tag.style.borderColor = pl.color || '#D95B38';
+        projectToScreen(pl.x, 1.38 + bob, pl.y, tag, 1);
+      }
+    }
+
+    for (let i = nameIdx; i < namePool.length; i += 1) {
+      namePool[i].classList.add('hidden');
     }
 
     // Update pooled 3D particles
