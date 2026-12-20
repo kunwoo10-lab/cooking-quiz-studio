@@ -978,6 +978,23 @@ export function createRenderer2D(canvas) {
     ctx.fillStyle = 'rgba(46, 33, 27, 0.24)';
     ctx.fill();
 
+    // Speed buff pulsing aura ring beneath feet
+    if (player.speedBuffTimer > 0) {
+      const pulse = 0.85 + Math.sin(animTime * 14) * 0.16;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(px, py + s * 0.04, s * 0.42 * pulse, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(45, 168, 224, 0.85)';
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(px, py + s * 0.04, s * 0.36 * pulse, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 214, 88, 0.78)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     ctx.save();
     ctx.translate(px, py - bob);
 
@@ -1049,7 +1066,7 @@ export function createRenderer2D(canvas) {
   }
 
   function updateEffects(state, dt) {
-    // Ambient steam/smoke rising from active stoves
+    // Ambient steam/smoke rising from active stoves & speed-buff trail
     steamTimer -= dt;
     if (steamTimer <= 0 && state.phase === 'playing') {
       steamTimer = 0.22;
@@ -1067,6 +1084,20 @@ export function createRenderer2D(canvas) {
             burnt ? '#3E3632' : burning ? '#75665F' : 'rgba(255,255,255,0.85)',
             0.55,
             -0.25,
+          );
+        }
+      }
+      for (const pl of Object.values(state.players)) {
+        if (pl.speedBuffTimer > 0 && pl.moving) {
+          spawnParticle(
+            pl.x + (Math.random() - 0.5) * 0.28,
+            pl.y + 0.12 + (Math.random() - 0.5) * 0.18,
+            -pl.facingX * 0.45,
+            -pl.facingY * 0.45 - 0.2,
+            0.06,
+            Math.random() > 0.5 ? '#54C5F8' : '#FFD65A',
+            0.34,
+            0,
           );
         }
       }

@@ -25,6 +25,15 @@ import {
   getItemDisplayName,
 } from './kitchen.js';
 
+import {
+  drawQuiz,
+  getActiveQuizSet,
+  QUIZ_BONUS_SCORE,
+  QUIZ_BONUS_TIME,
+  QUIZ_SPEED_BUFF_DURATION,
+  QUIZ_SPEED_BUFF_MULTIPLIER,
+} from './quiz.js';
+
 export const ROUND_DURATION = 180; // 3 minutes
 export const RUSH_THRESHOLD = 45; // last 45 seconds
 export const RUSH_MULTIPLIER = 1.5;
@@ -32,8 +41,8 @@ export const MAX_ORDERS = 3;
 export const PLAYER_SPEED = 4.4; // tiles per second
 export const PLAYER_RADIUS = 0.32;
 
-export const CHOP_TAP_STEP = 0.22;
-export const CHOP_HOLD_RATE = 0.58;
+export const CHOP_TAP_STEP = 0.22; // legacy fallback export
+export const CHOP_HOLD_RATE = 0.58; // legacy fallback export
 export const MIX_TAP_STEP = 0.20;
 export const MIX_HOLD_RATE = 0.54;
 export const WASH_TAP_STEP = 0.22;
@@ -47,12 +56,23 @@ export const AUTO_ORDER_INTERVAL_RUSH = 14.0;
 
 export const DEFAULT_PLAYER_ID = 'p1';
 
+export const DIFFICULTY_PRESETS = {
+  easy: { label: '편안함', chopTaps: 3, cookTime: 3.5, burnGrace: 9.5, orderTimeScale: 1.25 },
+  normal: { label: '기본', chopTaps: 5, cookTime: 4.5, burnGrace: 6.5, orderTimeScale: 1.0 },
+  hard: { label: '도전', chopTaps: 8, cookTime: 5.5, burnGrace: 4.0, orderTimeScale: 0.85 },
+};
+
 const SETTINGS_KEY = 'cqs_settings_v1';
 const HIGH_SCORE_KEY = 'cqs_highscore_v1';
 
 const DEFAULT_SETTINGS = {
   soundEnabled: true,
   touchMode: 'auto', // 'auto' | 'always' | 'hidden'
+  quizTrigger: 'order', // 'order' | 'serve' | 'both'
+  difficultyPreset: 'normal', // 'easy' | 'normal' | 'hard' | 'custom'
+  chopTaps: DIFFICULTY_PRESETS.normal.chopTaps,
+  cookTime: DIFFICULTY_PRESETS.normal.cookTime,
+  burnGrace: DIFFICULTY_PRESETS.normal.burnGrace,
 };
 
 function safeReadStorage(key, fallback) {
@@ -75,12 +95,51 @@ function safeWriteStorage(key, value) {
   }
 }
 
+function roundHalf(val) {
+  return Math.round(val * 2) / 2;
+}
+
+function detectMatchingPreset(chopTaps, cookTime, burnGrace) {
+  for (const [key, preset] of Object.entries(DIFFICULTY_PRESETS)) {
+    if (
+      preset.chopTaps === chopTaps
+      && Math.abs(preset.cookTime - cookTime) < 0.01
+      && Math.abs(preset.burnGrace - burnGrace) < 0.01
+    ) {
+      return key;
+    }
+  }
+  return 'custom';
+}
+
+function sanitizeSettings(raw = {}) {
+  const chopTaps = Number.isFinite(Number(raw.chopTaps))
+    ? clamp(Math.round(Number(raw.chopTaps)), 3, 10)
+    : DEFAULT_SETTINGS.chopTaps;
+  const cookTime = Number.isFinite(Number(raw.cookTime))
+    ? clamp(roundHalf(Number(raw.cookTime)), 2.0, 8.0)
+    : DEFAULT_SETTINGS.cookTime;
+  const burnGrace = Number.isFinite(Number(raw.burnGrace))
+    ? clamp(roundHalf(Number(raw.burnGrace)), 3.0, 12.0)
+    : DEFAULT_SETTINGS.burnGrace;
+  const difficultyPreset = ['easy', 'normal', 'hard', 'custom'].includes(raw.difficultyPreset)
+    ? raw.difficultyPreset
+    : detectMatchingPreset(chopTaps, cookTime, burnGrace);
+
+  return {
+    soundEnabled: typeof raw.soundEnabled === 'boolean' ? raw.soundEnabled : DEFAULT_SETTINGS.soundEnabled,
+    touchMode: ['auto', 'always', 'hidden'].includes(raw.touchMode) ? raw.touchMode : DEFAULT_SETTINGS.touchMode,
+    quizTrigger: ['order', 'serve', 'both'].includes(raw.quizTrigger) ? raw.quizTrigger : DEFAULT_SETTINGS.quizTrigger,
+    difficultyPreset,
+    chopTaps,
+    cookTime,
+    burnGrace,
+  };
+}
+
 function loadSettings() {
   const saved = safeReadStorage(SETTINGS_KEY, {});
-  return {
-    soundEnabled: typeof saved.soundEnabled === 'boolean' ? saved.soundEnabled : DEFAULT_SETTINGS.soundEnabled,
-    touchMode: ['auto', 'always', 'hidden'].includes(saved.touchMode) ? saved.touchMode : DEFAULT_SETTINGS.touchMode,
-  };
+  return sanitizeSettings(saved);
 }
 
 function loadHighScore() {
@@ -122,13 +181,16 @@ function makePlayer(id, spawn, name = '셰프') {
     workingStationKey: null,
     workPulse: 0,
     targetStationKey: null,
+    speedBuffTimer: 0,
   };
 }
 
 function createOrder(recipe, uid, opts = {}) {
   const bonusTime = opts.bonusTime || 0;
   const bonusScore = opts.bonusScore || 0;
-  const timeLimit = recipe.timeLimit + bonusTime;
+  const scale = opts.orderTimeScale || 1.0;
+  const timeLimit = Math.max(25, Math.round(recipe.timeLimit * scale) + bonusTime);
+  const isQuizBonus = typeof opts.isQuizBonus === 'boolean' ? opts.isQuizBonus : bonusScore > 0;
   return {
     uid,
     recipeId: recipe.id,
@@ -140,7 +202,7 @@ function createOrder(recipe, uid, opts = {}) {
     timeLeft: timeLimit,
     baseScore: recipe.baseScore,
     bonusScore,
-    isQuizBonus: bonusScore > 0,
+    isQuizBonus,
   };
 }
 
@@ -164,7 +226,10 @@ function createFreshWorld(settings, highScore) {
     quizStats: {
       asked: 0,
       correct: 0,
+      firstTryCorrect: 0,
+      wrongAttempts: 0,
     },
+    usedQuizIds: [],
     orders: [],
     nextOrderUid: 1,
     autoOrderTimer: AUTO_ORDER_INTERVAL,
@@ -176,7 +241,7 @@ function createFreshWorld(settings, highScore) {
     players: {
       [DEFAULT_PLAYER_ID]: makePlayer(DEFAULT_PLAYER_ID, parsed.spawn, '셰프'),
     },
-    activeQuiz: null, // { quiz, result: null | evaluation }
+    activeQuiz: null,
     toast: null, // { text, tone, timer }
     settings: { ...settings },
     hudVersion: 0,
@@ -312,25 +377,45 @@ export function createLocalStore(options = {}) {
     if (state.orders.length >= MAX_ORDERS) return null;
     const isFirst = state.orders.length === 0 && state.servedCount === 0 && state.expiredCount === 0;
     const recipe = opts.recipe || pickRandomRecipe(state.orders, isFirst);
+    const preset = DIFFICULTY_PRESETS[settings.difficultyPreset];
     const order = createOrder(recipe, state.nextOrderUid, {
       bonusTime: opts.bonusTime || 0,
       bonusScore: opts.bonusScore || 0,
+      isQuizBonus: opts.isQuizBonus,
+      orderTimeScale: opts.orderTimeScale || preset?.orderTimeScale || 1.0,
     });
     state.nextOrderUid += 1;
     state.orders.push(order);
     return order;
   }
 
-  function finishGame() {
-    state.phase = 'gameover';
-    state.paused = false;
-    state.activeQuiz = null;
+  function pickQuizForSession(explicitQuiz = null) {
+    const quiz = explicitQuiz || (options.drawQuizFn
+      ? options.drawQuizFn(state.usedQuizIds)
+      : drawQuiz(state.usedQuizIds, getActiveQuizSet()));
+    if (quiz?.id) {
+      state.usedQuizIds.push(quiz.id);
+      if (state.usedQuizIds.length >= 40) {
+        state.usedQuizIds = [quiz.id];
+      }
+    }
+    return quiz;
+  }
+
+  function freezeAllPlayers() {
     for (const pl of Object.values(state.players)) {
       pl.holdingInteract = false;
       pl.moveX = 0;
       pl.moveY = 0;
       pl.moving = false;
     }
+  }
+
+  function finishGame() {
+    state.phase = 'gameover';
+    state.paused = false;
+    state.activeQuiz = null;
+    freezeAllPlayers();
     if (state.score > state.highScore) {
       state.highScore = state.score;
       highScore = state.score;
@@ -450,6 +535,43 @@ export function createLocalStore(options = {}) {
     return true;
   }
 
+  function completeServing(player, station, orderIdx, recipe, extraQuizBonus = 0) {
+    const [order] = state.orders.splice(orderIdx, 1);
+    player.heldItem = null;
+
+    state.combo += 1;
+    state.maxCombo = Math.max(state.maxCombo, state.combo);
+    state.servedCount += 1;
+
+    const tip = Math.round((order.timeLeft / order.timeLimit) * 35);
+    const comboBonus = Math.min(state.combo - 1, 5) * 20;
+    const rawTotal = order.baseScore + tip + comboBonus + (order.bonusScore || 0) + extraQuizBonus;
+    const finalPoints = state.isRushTime ? Math.round(rawTotal * RUSH_MULTIPLIER) : rawTotal;
+    state.score += finalPoints;
+
+    // Return plate as dirty after delay to keep conservation invariant
+    state.pendingDirtyPlates.push({ timer: DIRTY_RETURN_DELAY });
+
+    const comboText = state.combo > 1 ? ` · ${state.combo}콤보!` : '';
+    const rushText = state.isRushTime ? ' (러시 ×1.5)' : '';
+    showToast(`${recipe.name} 서빙! +${finalPoints}점${comboText}${rushText}`, 'success', 2.4);
+    emit({
+      type: 'serve',
+      x: station.col + 0.5,
+      y: station.row + 0.5,
+      points: finalPoints,
+      combo: state.combo,
+      text: `+${finalPoints}${state.combo > 1 ? ` ×${state.combo}` : ''}`,
+      color: state.isRushTime ? '#E87A24' : '#3B9A62',
+    });
+
+    if (state.orders.length === 0) {
+      state.autoOrderTimer = Math.min(state.autoOrderTimer, AUTO_ORDER_EMPTY_DELAY);
+    }
+
+    return finalPoints;
+  }
+
   function handleServing(player, station) {
     const held = player.heldItem;
     if (!held || held.kind !== 'plate' || held.dirty || held.contents.length === 0) {
@@ -482,38 +604,34 @@ export function createLocalStore(options = {}) {
       return;
     }
 
-    const [order] = state.orders.splice(orderIdx, 1);
-    player.heldItem = null;
-
-    state.combo += 1;
-    state.maxCombo = Math.max(state.maxCombo, state.combo);
-    state.servedCount += 1;
-
-    const tip = Math.round((order.timeLeft / order.timeLimit) * 35);
-    const comboBonus = Math.min(state.combo - 1, 5) * 20;
-    const rawTotal = order.baseScore + tip + comboBonus + (order.bonusScore || 0);
-    const finalPoints = state.isRushTime ? Math.round(rawTotal * RUSH_MULTIPLIER) : rawTotal;
-    state.score += finalPoints;
-
-    // Return plate as dirty after delay to keep conservation invariant
-    state.pendingDirtyPlates.push({ timer: DIRTY_RETURN_DELAY });
-
-    const comboText = state.combo > 1 ? ` · ${state.combo}콤보!` : '';
-    const rushText = state.isRushTime ? ' (러시 ×1.5)' : '';
-    showToast(`${recipe.name} 서빙! +${finalPoints}점${comboText}${rushText}`, 'success', 2.4);
-    emit({
-      type: 'serve',
-      x: station.col + 0.5,
-      y: station.row + 0.5,
-      points: finalPoints,
-      combo: state.combo,
-      text: `+${finalPoints}${state.combo > 1 ? ` ×${state.combo}` : ''}`,
-      color: state.isRushTime ? '#E87A24' : '#3B9A62',
-    });
-
-    if (state.orders.length === 0) {
-      state.autoOrderTimer = Math.min(state.autoOrderTimer, AUTO_ORDER_EMPTY_DELAY);
+    // Gate serving behind quiz when trigger mode is 'serve' or 'both'
+    if (state.settings.quizTrigger === 'serve' || state.settings.quizTrigger === 'both') {
+      const order = state.orders[orderIdx];
+      const quiz = pickQuizForSession();
+      freezeAllPlayers();
+      state.activeQuiz = {
+        mode: 'serve',
+        quiz,
+        attempts: 0,
+        wrongIndices: [],
+        solved: false,
+        firstTryCorrect: false,
+        feedbackMessage: '',
+        spawnedOrderName: '',
+        servedSummary: '',
+        earnedBonusScore: 0,
+        grantedSpeedBuff: false,
+        pendingServe: {
+          actorId: player.id,
+          stationKey: station.key,
+          orderUid: order.uid,
+          recipeId: recipe.id,
+        },
+      };
+      return;
     }
+
+    completeServing(player, station, orderIdx, recipe, 0);
   }
 
   function handleInteractPress(actorId = DEFAULT_PLAYER_ID) {
@@ -593,7 +711,8 @@ export function createLocalStore(options = {}) {
       case 'chopping': {
         if (!held && station.item) {
           if (getChopResult(station.item)) {
-            applyChopWork(station, player, CHOP_TAP_STEP);
+            const tapStep = 1 / settings.chopTaps + 0.001;
+            applyChopWork(station, player, tapStep);
           } else {
             player.heldItem = station.item;
             station.item = null;
@@ -679,8 +798,8 @@ export function createLocalStore(options = {}) {
             station.item = held;
             station.cookProgress = 0;
             station.burnProgress = 0;
-            station.cookTime = rule.cookTime;
-            station.burnTime = rule.burnTime;
+            station.cookTime = settings.cookTime;
+            station.burnTime = settings.burnGrace;
             player.heldItem = null;
             emit({ type: 'cook_start', x: station.col + 0.5, y: station.row + 0.5 });
           } else {
@@ -865,64 +984,161 @@ export function createLocalStore(options = {}) {
           notify();
           break;
         }
-        if (!payload.quiz) break;
-        for (const pl of Object.values(state.players)) {
-          pl.holdingInteract = false;
-          pl.moveX = 0;
-          pl.moveY = 0;
-          pl.moving = false;
+        // When trigger mode is 'serve', orders arrive immediately without a quiz popup
+        if (state.settings.quizTrigger === 'serve') {
+          const order = spawnOrder();
+          if (order) {
+            showToast(`새 주문 접수: ${order.name}`, 'info', 1.8);
+            emit({ type: 'new_order' });
+          }
+          state.autoOrderTimer = state.isRushTime ? AUTO_ORDER_INTERVAL_RUSH : AUTO_ORDER_INTERVAL;
+          notify();
+          break;
         }
+        const quiz = pickQuizForSession(payload.quiz || null);
+        if (!quiz) break;
+        freezeAllPlayers();
         state.activeQuiz = {
-          quiz: payload.quiz,
-          result: null,
+          mode: 'order',
+          quiz,
+          attempts: 0,
+          wrongIndices: [],
+          solved: false,
+          firstTryCorrect: false,
+          feedbackMessage: '',
+          spawnedOrderName: '',
+          servedSummary: '',
+          earnedBonusScore: 0,
+          grantedSpeedBuff: false,
+          pendingServe: null,
         };
         notify();
         break;
       }
 
       case 'SUBMIT_QUIZ_ANSWER': {
-        if (!state.activeQuiz || state.activeQuiz.result) break;
-        const evaluation = payload.evaluation;
-        if (!evaluation) break;
-        state.activeQuiz.result = evaluation;
-        state.quizStats.asked += 1;
+        const aq = state.activeQuiz;
+        if (!aq || aq.solved) break;
+        const choiceIdx = Number(payload.choiceIndex);
+        if (!Number.isInteger(choiceIdx) || choiceIdx < 0 || choiceIdx > 3) break;
+        if (aq.wrongIndices.includes(choiceIdx)) break;
 
-        if (evaluation.correct) {
-          state.quizStats.correct += 1;
-          const order = spawnOrder({
-            bonusScore: evaluation.bonusScore || 50,
-            bonusTime: evaluation.bonusTime || 12,
-          });
-          if (order) {
-            state.activeQuiz.spawnedOrderName = order.name;
-          }
-          emit({ type: 'quiz_ok', text: '정답! 보너스 주문!' });
-        } else {
-          const order = spawnOrder();
-          if (order) {
-            state.activeQuiz.spawnedOrderName = order.name;
-          }
-          emit({ type: 'quiz_fail', text: '아쉬워요!' });
+        if (choiceIdx !== aq.quiz.answerIndex) {
+          aq.attempts += 1;
+          aq.wrongIndices.push(choiceIdx);
+          state.quizStats.wrongAttempts += 1;
+          aq.feedbackMessage = '아쉬워요! 다른 보기를 골라 다시 도전해 보세요.';
+          emit({ type: 'quiz_fail', text: '다시 도전!' });
+          notify();
+          break;
         }
+
+        // Solved!
+        aq.solved = true;
+        aq.firstTryCorrect = aq.attempts === 0;
+        state.quizStats.asked += 1;
+        state.quizStats.correct += 1;
+
+        const targetPlayer = state.players[aq.pendingServe?.actorId || actorId] || state.players[DEFAULT_PLAYER_ID];
+        if (aq.firstTryCorrect) {
+          state.quizStats.firstTryCorrect += 1;
+          aq.earnedBonusScore = QUIZ_BONUS_SCORE;
+          if (targetPlayer) {
+            targetPlayer.speedBuffTimer = QUIZ_SPEED_BUFF_DURATION;
+            aq.grantedSpeedBuff = true;
+          }
+        }
+
+        if (aq.mode === 'order') {
+          if (aq.firstTryCorrect) {
+            state.score += QUIZ_BONUS_SCORE;
+            const order = spawnOrder({
+              bonusScore: 0,
+              bonusTime: QUIZ_BONUS_TIME,
+              isQuizBonus: true,
+            });
+            aq.spawnedOrderName = order?.name || '';
+            aq.feedbackMessage = `첫 시도 정답! +${QUIZ_BONUS_SCORE}점 · 스피드 업 ${QUIZ_SPEED_BUFF_DURATION}초!`;
+          } else {
+            const order = spawnOrder({
+              bonusScore: 0,
+              bonusTime: 0,
+              isQuizBonus: false,
+            });
+            aq.spawnedOrderName = order?.name || '';
+            aq.feedbackMessage = '정답이에요! 다음엔 첫 시도로 보너스를 노려보세요.';
+          }
+        } else if (aq.mode === 'serve' && aq.pendingServe) {
+          const ps = aq.pendingServe;
+          const station = state.stations[ps.stationKey];
+          const orderIdx = state.orders.findIndex((o) => o.uid === ps.orderUid);
+          const recipe = RECIPE_MAP[ps.recipeId];
+          if (targetPlayer && station && orderIdx !== -1 && recipe) {
+            const extra = aq.firstTryCorrect ? QUIZ_BONUS_SCORE : 0;
+            const pts = completeServing(targetPlayer, station, orderIdx, recipe, extra);
+            aq.servedSummary = `${recipe.name} 서빙 완료! +${pts}점`;
+          }
+          aq.feedbackMessage = aq.firstTryCorrect
+            ? `첫 시도 정답! 보너스 +${QUIZ_BONUS_SCORE}점 & 스피드 업!`
+            : '정답이에요! 서빙이 완료되었습니다.';
+        }
+
+        emit({
+          type: 'quiz_ok',
+          firstTry: aq.firstTryCorrect,
+          text: aq.firstTryCorrect ? '첫 시도 정답!' : '정답!',
+        });
         notify();
         break;
       }
 
       case 'CLOSE_QUIZ': {
         if (!state.activeQuiz) break;
+        const wasOrder = state.activeQuiz.mode === 'order';
         state.activeQuiz = null;
-        state.autoOrderTimer = AUTO_ORDER_INTERVAL;
+        if (wasOrder) {
+          state.autoOrderTimer = state.isRushTime ? AUTO_ORDER_INTERVAL_RUSH : AUTO_ORDER_INTERVAL;
+        }
         notify();
         break;
       }
 
       case 'UPDATE_SETTINGS': {
+        const next = { ...settings };
         if (typeof payload.soundEnabled === 'boolean') {
-          settings.soundEnabled = payload.soundEnabled;
+          next.soundEnabled = payload.soundEnabled;
         }
         if (['auto', 'always', 'hidden'].includes(payload.touchMode)) {
-          settings.touchMode = payload.touchMode;
+          next.touchMode = payload.touchMode;
         }
+        if (['order', 'serve', 'both'].includes(payload.quizTrigger)) {
+          next.quizTrigger = payload.quizTrigger;
+        }
+        if (payload.difficultyPreset && DIFFICULTY_PRESETS[payload.difficultyPreset]) {
+          const preset = DIFFICULTY_PRESETS[payload.difficultyPreset];
+          next.difficultyPreset = payload.difficultyPreset;
+          next.chopTaps = preset.chopTaps;
+          next.cookTime = preset.cookTime;
+          next.burnGrace = preset.burnGrace;
+        } else {
+          let customChanged = false;
+          if (payload.chopTaps !== undefined) {
+            next.chopTaps = clamp(Math.round(Number(payload.chopTaps)), 3, 10);
+            customChanged = true;
+          }
+          if (payload.cookTime !== undefined) {
+            next.cookTime = clamp(roundHalf(Number(payload.cookTime)), 2.0, 8.0);
+            customChanged = true;
+          }
+          if (payload.burnGrace !== undefined) {
+            next.burnGrace = clamp(roundHalf(Number(payload.burnGrace)), 3.0, 12.0);
+            customChanged = true;
+          }
+          if (customChanged) {
+            next.difficultyPreset = detectMatchingPreset(next.chopTaps, next.cookTime, next.burnGrace);
+          }
+        }
+        settings = sanitizeSettings(next);
         state.settings = { ...settings };
         if (persist) safeWriteStorage(SETTINGS_KEY, settings);
         notify();
@@ -967,8 +1183,18 @@ export function createLocalStore(options = {}) {
       return;
     }
 
-    // 2. Move players with smooth circle-vs-tile collision sliding
+    // 2. Move players with smooth circle-vs-tile collision sliding & speed buff
+    const chopHoldRate = 1 / (settings.chopTaps * 0.34);
     for (const player of Object.values(state.players)) {
+      if (player.speedBuffTimer > 0) {
+        const prevTenth = Math.ceil(player.speedBuffTimer * 10);
+        player.speedBuffTimer = Math.max(0, player.speedBuffTimer - dt);
+        if (Math.ceil(player.speedBuffTimer * 10) !== prevTenth || player.speedBuffTimer === 0) {
+          hudDirty = true;
+        }
+      }
+
+      const speedMult = player.speedBuffTimer > 0 ? QUIZ_SPEED_BUFF_MULTIPLIER : 1.0;
       const mag = Math.hypot(player.moveX, player.moveY);
       if (mag > 0.05) {
         const speedScale = Math.min(mag, 1);
@@ -977,10 +1203,10 @@ export function createLocalStore(options = {}) {
         player.facingX = nx;
         player.facingY = ny;
         player.moving = true;
-        player.walkPhase += dt * (8 + 5 * speedScale);
+        player.walkPhase += dt * (8 + 5 * speedScale) * (player.speedBuffTimer > 0 ? 1.25 : 1);
 
-        const stepX = nx * PLAYER_SPEED * speedScale * dt;
-        const stepY = ny * PLAYER_SPEED * speedScale * dt;
+        const stepX = nx * PLAYER_SPEED * speedMult * speedScale * dt;
+        const stepY = ny * PLAYER_SPEED * speedMult * speedScale * dt;
 
         if (!collidesWithWorld(state, player.x + stepX, player.y)) {
           player.x += stepX;
@@ -1006,7 +1232,7 @@ export function createLocalStore(options = {}) {
       if (player.holdingInteract && !player.heldItem && player.targetStationKey) {
         const st = state.stations[player.targetStationKey];
         if (st?.type === 'chopping' && st.item && getChopResult(st.item)) {
-          if (applyChopWork(st, player, dt * CHOP_HOLD_RATE)) hudDirty = true;
+          if (applyChopWork(st, player, dt * chopHoldRate)) hudDirty = true;
         } else if (st?.type === 'mixer' && st.item && getMixResult(st.item)) {
           if (applyMixWork(st, player, dt * MIX_HOLD_RATE)) hudDirty = true;
         } else if (st?.type === 'sink' && st.dirtyCount > 0) {
@@ -1019,18 +1245,18 @@ export function createLocalStore(options = {}) {
       }
     }
 
-    // 4. Stove automatic cooking & burning
+    // 4. Stove automatic cooking & burning (uses settings.cookTime / settings.burnGrace)
     for (const st of Object.values(state.stations)) {
       if (st.type !== 'stove' || !st.item) continue;
       const rule = getCookResult(st.item);
       if (rule) {
-        const duration = st.cookTime || rule.cookTime;
+        const duration = st.cookTime || settings.cookTime || rule.cookTime;
         st.cookProgress = clamp(st.cookProgress + dt / duration, 0, 1);
         if (st.cookProgress >= 1) {
           st.item = makeIngredient(st.item.id, rule.nextState);
           st.cookProgress = 0;
           st.burnProgress = 0;
-          st.burnTime = rule.burnTime;
+          st.burnTime = settings.burnGrace || rule.burnTime;
           emit({
             type: 'cook_done',
             x: st.col + 0.5,
@@ -1041,7 +1267,7 @@ export function createLocalStore(options = {}) {
           hudDirty = true;
         }
       } else if (isCookedOnStove(st.item)) {
-        const burnDuration = st.burnTime || 6.5;
+        const burnDuration = st.burnTime || settings.burnGrace || 6.5;
         st.burnProgress = clamp(st.burnProgress + dt / burnDuration, 0, 1);
         if (st.burnProgress >= 1) {
           st.item = makeIngredient(st.item.id, 'burnt');

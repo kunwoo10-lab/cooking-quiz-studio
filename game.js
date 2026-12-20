@@ -1,17 +1,28 @@
 /**
- * Cooking Quiz Studio — Entrypoint Controller (Input, Audio, Loop & HUD Sync).
+ * Cooking Quiz Studio — Entrypoint Controller (Input, Audio, Loop, Studio & HUD Sync).
  *
  * Connects:
  * - store.js (localStore state adapter)
  * - kitchen.js (shared layout & recipe definitions)
- * - quiz.js (culinary quiz bank)
+ * - quiz.js (universal quiz library & URL sharing)
+ * - studio.js (Question Studio editor modal)
  * - render2d.js (60Hz optimized 2D canvas renderer)
  */
 
 import { RECIPES, getItemDisplayName, getActionHint } from './kitchen.js';
-import { drawQuiz, evaluateQuiz } from './quiz.js';
-import { localStore, MAX_ORDERS, DEFAULT_PLAYER_ID } from './store.js';
+import {
+  getActiveQuizSet,
+  isSafeImageSrc,
+  extractQuizTokenFromLocation,
+} from './quiz.js';
+import {
+  localStore,
+  MAX_ORDERS,
+  DEFAULT_PLAYER_ID,
+  DIFFICULTY_PRESETS,
+} from './store.js';
 import { createRenderer2D } from './render2d.js';
+import { createQuizStudio } from './studio.js';
 
 const store = localStore;
 
@@ -22,6 +33,7 @@ const renderer = createRenderer2D(canvas);
 const bodyEl = document.body;
 const ordersContainer = document.getElementById('orders-container');
 const comboBadge = document.getElementById('combo-badge');
+const speedBuffBadge = document.getElementById('speed-buff-badge');
 const statusPill = document.getElementById('status-pill');
 const hudTimer = document.getElementById('hud-timer');
 const hudScore = document.getElementById('hud-score');
@@ -36,6 +48,7 @@ const joystickKnob = document.getElementById('joystick-knob');
 const btnUse = document.getElementById('btn-use');
 const btnUseSub = document.getElementById('btn-use-sub');
 const btnOrder = document.getElementById('btn-order');
+const btnOrderSub = document.getElementById('btn-order-sub');
 const btnOrderCount = document.getElementById('btn-order-count');
 
 const btnSettings = document.getElementById('btn-settings');
@@ -43,21 +56,55 @@ const btnExit = document.getElementById('btn-exit');
 
 const titleScreen = document.getElementById('title-screen');
 const titleHighScore = document.getElementById('title-highscore');
+const titleActiveSetName = document.getElementById('title-active-set-name');
 const btnStart = document.getElementById('btn-start');
+const btnOpenStudio = document.getElementById('btn-open-studio');
 const btnHowTo = document.getElementById('btn-how-to');
 
-const quizModal = document.getElementById('quiz-modal');
+// #questionOverlay references
+const questionOverlay = document.getElementById('questionOverlay');
+const quizModeBadge = document.getElementById('quiz-mode-badge');
+const quizSetBadge = document.getElementById('quiz-set-badge');
 const quizCategory = document.getElementById('quiz-category');
+const quizRewardBadge = document.getElementById('quiz-reward-badge');
+const quizImageWrap = document.getElementById('quiz-image-wrap');
+const quizImage = document.getElementById('quiz-image');
 const quizQuestion = document.getElementById('quiz-question');
+const quizRetryNote = document.getElementById('quiz-retry-note');
 const quizChoices = [0, 1, 2, 3].map((i) => document.getElementById(`quiz-choice-${i}`));
+const quizChoiceTexts = quizChoices.map((btn) => btn.querySelector('.choice-text'));
 const quizFeedback = document.getElementById('quiz-feedback');
 const quizResultTitle = document.getElementById('quiz-result-title');
 const quizExplanation = document.getElementById('quiz-explanation');
 const quizSpawnedNote = document.getElementById('quiz-spawned-note');
 const btnQuizContinue = document.getElementById('btn-quiz-continue');
 
+// Settings modal references
 const settingsModal = document.getElementById('settings-modal');
 const btnSettingsClose = document.getElementById('btn-settings-close');
+const tabSettingsMain = document.getElementById('tab-settings-main');
+const tabSettingsRecipes = document.getElementById('tab-settings-recipes');
+const settingsPanelMain = document.getElementById('settings-panel-main');
+const settingsPanelRecipes = document.getElementById('settings-panel-recipes');
+const settingsActiveSetDesc = document.getElementById('settings-active-set-desc');
+const btnSettingsStudio = document.getElementById('btn-settings-studio');
+const quizTriggerBtns = [
+  document.getElementById('quiz-trigger-order'),
+  document.getElementById('quiz-trigger-serve'),
+  document.getElementById('quiz-trigger-both'),
+];
+const difficultyPresetDesc = document.getElementById('difficulty-preset-desc');
+const presetBtns = [
+  document.getElementById('preset-easy'),
+  document.getElementById('preset-normal'),
+  document.getElementById('preset-hard'),
+];
+const rangeChopTaps = document.getElementById('range-chop-taps');
+const valChopTaps = document.getElementById('val-chop-taps');
+const rangeCookTime = document.getElementById('range-cook-time');
+const valCookTime = document.getElementById('val-cook-time');
+const rangeBurnGrace = document.getElementById('range-burn-grace');
+const valBurnGrace = document.getElementById('val-burn-grace');
 const toggleSoundBtn = document.getElementById('toggle-sound');
 const touchModeBtns = [
   document.getElementById('touch-mode-auto'),
@@ -83,14 +130,56 @@ const btnToTitle = document.getElementById('btn-to-title');
 
 // Runtime UI state
 let autoTouchDetected = false;
-let usedQuizIds = [];
 let renderedOrderKey = '';
-let renderedQuizId = null;
+let renderedQuizKey = null;
 let orderCardNodes = new Map();
 let settingsOpen = false;
+let settingsTab = 'main';
 let exitOpen = false;
 let lastFrameTime = performance.now();
 let lastHudTick = 0;
+
+function updateActiveSetLabels(activeSet) {
+  const set = activeSet || getActiveQuizSet();
+  const label = `${set.title} (${set.questions.length}문항)`;
+  if (titleActiveSetName) titleActiveSetName.textContent = label;
+  if (settingsActiveSetDesc) settingsActiveSetDesc.textContent = label;
+}
+
+// Temporary local toast fallback when a shared URL imports on the title screen
+let externalNoticeTimer = null;
+function showNotice(text, tone = 'info') {
+  toastBanner.className = `tone-${tone}`;
+  toastBanner.textContent = text;
+  if (store.getState().phase === 'title') {
+    if (titleActiveSetName) {
+      updateActiveSetLabels();
+    }
+    const existing = document.getElementById('share-import-toast');
+    if (existing) existing.remove();
+    const banner = document.createElement('div');
+    banner.id = 'share-import-toast';
+    banner.className = `tone-${tone}`;
+    banner.textContent = text;
+    banner.style.cssText = 'position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:80;padding:10px 18px;border-radius:999px;font-size:13px;font-weight:800;color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.22);background:' + (tone === 'danger' ? '#B6302A' : '#287547') + ';';
+    document.body.appendChild(banner);
+    if (externalNoticeTimer) clearTimeout(externalNoticeTimer);
+    externalNoticeTimer = setTimeout(() => banner.remove(), 4200);
+  }
+}
+
+// Question Studio instance
+const studio = createQuizStudio({
+  onLibraryChange(_lib, activeSet) {
+    updateActiveSetLabels(activeSet);
+  },
+  onClose() {
+    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen) {
+      store.dispatch({ type: 'RESUME_GAME' });
+    }
+  },
+  showNotice,
+});
 
 // Web Audio procedural SFX (lightweight, zero external audio assets)
 let audioCtx = null;
@@ -166,7 +255,7 @@ function playSfx(eventType) {
       setTimeout(() => playTone(784, 0.18, 'triangle', 0.08), 160);
       break;
     case 'quiz_fail':
-      playTone(300, 0.14, 'triangle', 0.07, 220);
+      playTone(280, 0.12, 'triangle', 0.07, 190);
       break;
     case 'pickup':
       playTone(420, 0.05, 'sine', 0.05, 560);
@@ -231,7 +320,6 @@ window.addEventListener(
   { passive: true },
 );
 
-// Helper formatting
 function formatTime(seconds) {
   const total = Math.max(0, Math.ceil(seconds));
   const m = Math.floor(total / 60);
@@ -239,7 +327,6 @@ function formatTime(seconds) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-// Sync order cards efficiently without recreating DOM every frame
 function syncOrders(state) {
   const key = state.orders.map((o) => o.uid).join(',');
   if (key !== renderedOrderKey) {
@@ -271,7 +358,7 @@ function syncOrders(state) {
       if (order.isQuizBonus) {
         const tag = document.createElement('span');
         tag.className = 'order-bonus-tag';
-        tag.textContent = `+${order.bonusScore}`;
+        tag.textContent = '보너스';
         head.appendChild(tag);
       }
 
@@ -313,56 +400,119 @@ function syncOrders(state) {
   }
 }
 
-function syncQuizModal(state) {
+function syncQuizOverlay(state) {
   const aq = state.activeQuiz;
   if (!aq) {
-    quizModal.classList.add('hidden');
-    renderedQuizId = null;
+    questionOverlay.classList.add('hidden');
+    renderedQuizKey = null;
     return;
   }
 
-  quizModal.classList.remove('hidden');
-  const { quiz, result } = aq;
+  questionOverlay.classList.remove('hidden');
+  const { quiz, mode, wrongIndices, solved, firstTryCorrect, feedbackMessage } = aq;
+  const quizKey = `${mode}:${quiz.id}:${quiz.question}`;
 
-  if (renderedQuizId !== quiz.id) {
-    renderedQuizId = quiz.id;
-    quizCategory.textContent = quiz.category;
+  if (renderedQuizKey !== quizKey) {
+    renderedQuizKey = quizKey;
+    quizModeBadge.textContent = mode === 'serve' ? '서빙 제출 퀴즈' : '새 주문 퀴즈';
+    quizSetBadge.textContent = quiz.setTitle || '기본 샘플';
+    quizCategory.textContent = quiz.category || '일반';
     quizQuestion.textContent = quiz.question;
-    quizChoices.forEach((btn, idx) => {
-      btn.textContent = `${idx + 1}. ${quiz.choices[idx]}`;
-      btn.disabled = false;
-      btn.classList.remove('correct', 'wrong');
+
+    if (quiz.image && isSafeImageSrc(quiz.image)) {
+      quizImage.src = quiz.image;
+      quizImageWrap.classList.remove('hidden');
+    } else {
+      quizImage.removeAttribute('src');
+      quizImageWrap.classList.add('hidden');
+    }
+
+    quizChoiceTexts.forEach((span, idx) => {
+      span.textContent = quiz.choices[idx] || `보기 ${idx + 1}`;
     });
   }
 
-  if (result) {
-    quizChoices.forEach((btn, idx) => {
-      btn.disabled = true;
-      if (idx === result.correctIndex) btn.classList.add('correct');
-      else if (idx === result.choiceIndex && !result.correct) btn.classList.add('wrong');
-    });
+  // Update reward hint chip dynamically based on retry attempts
+  if (aq.attempts === 0 && !solved) {
+    quizRewardBadge.textContent = '첫 시도 +50점 · 스피드 업';
+    quizRewardBadge.classList.remove('hidden');
+  } else if (!solved) {
+    quizRewardBadge.textContent = '재도전 중 (정답 맞추기)';
+    quizRewardBadge.classList.remove('hidden');
+  } else {
+    quizRewardBadge.classList.add('hidden');
+  }
+
+  // Choice states
+  quizChoices.forEach((btn, idx) => {
+    const isWrong = wrongIndices.includes(idx);
+    const isCorrect = solved && idx === quiz.answerIndex;
+    btn.classList.toggle('wrong', isWrong);
+    btn.classList.toggle('correct', isCorrect);
+    btn.disabled = solved || isWrong;
+  });
+
+  if (!solved && aq.attempts > 0) {
+    quizRetryNote.classList.remove('hidden');
+    quizRetryNote.textContent = `${feedbackMessage || '아쉬워요! 다시 선택해 보세요.'} (틀린 횟수: ${aq.attempts}회)`;
+  } else {
+    quizRetryNote.classList.add('hidden');
+  }
+
+  if (solved) {
     quizFeedback.classList.remove('hidden', 'ok', 'fail');
-    quizFeedback.classList.add(result.correct ? 'ok' : 'fail');
-    quizResultTitle.textContent = result.correct
-      ? `정답이에요! (+${result.bonusScore}점 · +${result.bonusTime}초)`
-      : '아쉽네요! 다음엔 맞혀볼까요?';
-    quizExplanation.textContent = result.explanation;
-    quizSpawnedNote.textContent = aq.spawnedOrderName
-      ? `새 주문 추가: ${aq.spawnedOrderName}`
-      : '';
+    quizFeedback.classList.add('ok');
+    quizResultTitle.textContent = firstTryCorrect
+      ? '첫 시도 정답! +50점 · 스피드 업 7초!'
+      : '정답이에요!';
+    quizExplanation.textContent = quiz.explanation || '잘 맞혔어요! 다음 요리를 이어가 보세요.';
+    quizSpawnedNote.textContent = aq.servedSummary
+      || (aq.spawnedOrderName ? `새 주문 추가: ${aq.spawnedOrderName}` : '');
   } else {
     quizFeedback.classList.add('hidden');
   }
 }
 
+function setSettingsTab(tab) {
+  settingsTab = tab;
+  const isMain = tab === 'main';
+  tabSettingsMain.classList.toggle('active', isMain);
+  tabSettingsMain.setAttribute('aria-selected', String(isMain));
+  tabSettingsRecipes.classList.toggle('active', !isMain);
+  tabSettingsRecipes.setAttribute('aria-selected', String(!isMain));
+  settingsPanelMain.classList.toggle('hidden', !isMain);
+  settingsPanelRecipes.classList.toggle('hidden', isMain);
+}
+
 function syncSettingsModal(state) {
   settingsModal.classList.toggle('hidden', !settingsOpen);
-  toggleSoundBtn.textContent = state.settings.soundEnabled ? '켜짐' : '꺼짐';
-  toggleSoundBtn.classList.toggle('on', state.settings.soundEnabled);
-  toggleSoundBtn.setAttribute('aria-pressed', String(state.settings.soundEnabled));
-  for (const btn of touchModeBtns) {
-    btn.classList.toggle('active', btn.dataset.mode === state.settings.touchMode);
+  const s = state.settings;
+
+  for (const btn of quizTriggerBtns) {
+    btn.classList.toggle('active', btn.dataset.trigger === s.quizTrigger);
   }
+  for (const btn of presetBtns) {
+    btn.classList.toggle('active', btn.dataset.preset === s.difficultyPreset);
+  }
+
+  const presetLabel = DIFFICULTY_PRESETS[s.difficultyPreset]?.label || '사용자 지정';
+  difficultyPresetDesc.textContent = `현재: ${presetLabel} (${s.chopTaps}회 / ${s.cookTime}초 / ${s.burnGrace}초)`;
+
+  rangeChopTaps.value = String(s.chopTaps);
+  valChopTaps.textContent = `${s.chopTaps}회`;
+  rangeCookTime.value = String(s.cookTime);
+  valCookTime.textContent = `${Number(s.cookTime).toFixed(1)}초`;
+  rangeBurnGrace.value = String(s.burnGrace);
+  valBurnGrace.textContent = `${Number(s.burnGrace).toFixed(1)}초`;
+
+  toggleSoundBtn.textContent = s.soundEnabled ? '켜짐' : '꺼짐';
+  toggleSoundBtn.classList.toggle('on', s.soundEnabled);
+  toggleSoundBtn.setAttribute('aria-pressed', String(s.soundEnabled));
+  for (const btn of touchModeBtns) {
+    btn.classList.toggle('active', btn.dataset.mode === s.touchMode);
+  }
+
+  updateActiveSetLabels();
 }
 
 function syncGameOver(state) {
@@ -377,7 +527,7 @@ function syncGameOver(state) {
   finalHighScore.textContent = `최고 기록 ${state.highScore.toLocaleString()}점`;
   statServed.textContent = `${state.servedCount}건`;
   statCombo.textContent = `${state.maxCombo}회`;
-  statQuiz.textContent = `${state.quizStats.correct}/${state.quizStats.asked}`;
+  statQuiz.textContent = `${state.quizStats.correct}문항 (${state.quizStats.firstTryCorrect}회 첫시도)`;
   statWashed.textContent = `${state.washedCount}개`;
 }
 
@@ -401,6 +551,14 @@ function syncHud(state) {
     comboBadge.classList.add('hidden');
   }
 
+  const player = state.players[DEFAULT_PLAYER_ID];
+  if (player && player.speedBuffTimer > 0 && state.phase === 'playing') {
+    speedBuffBadge.classList.remove('hidden');
+    speedBuffBadge.textContent = `⚡ 스피드 업 ${player.speedBuffTimer.toFixed(1)}s`;
+  } else {
+    speedBuffBadge.classList.add('hidden');
+  }
+
   if (state.toast) {
     toastBanner.className = `tone-${state.toast.tone}`;
     toastBanner.textContent = state.toast.text;
@@ -408,18 +566,17 @@ function syncHud(state) {
     toastBanner.className = 'hidden';
   }
 
-  const player = state.players[DEFAULT_PLAYER_ID];
   heldText.textContent = getItemDisplayName(player?.heldItem);
 
-  // Contextual sub-label for the right-bottom `사용하기` button
   const targetStation = player?.targetStationKey ? state.stations[player.targetStationKey] : null;
-  btnUseSub.textContent = getActionHint(targetStation, player?.heldItem, state.orders);
+  btnUseSub.textContent = getActionHint(targetStation, player?.heldItem, state.orders, state.settings.quizTrigger);
 
   btnOrderCount.textContent = `${state.orders.length}/${MAX_ORDERS}`;
   btnOrder.classList.toggle('full', state.orders.length >= MAX_ORDERS);
+  btnOrderSub.textContent = state.settings.quizTrigger === 'serve' ? '새 주문' : '퀴즈 +50';
 
   syncOrders(state);
-  syncQuizModal(state);
+  syncQuizOverlay(state);
   syncSettingsModal(state);
   exitModal.classList.toggle('hidden', !exitOpen);
   syncGameOver(state);
@@ -432,24 +589,20 @@ store.onEvent((evt) => {
   playSfx(evt.type);
 });
 
-// Quiz trigger helper
+// Quiz actions
 function requestOrderQuiz() {
   const state = store.getState();
   if (state.phase !== 'playing' || state.paused || state.activeQuiz) return;
-  const quiz = drawQuiz(usedQuizIds);
-  usedQuizIds.push(quiz.id);
-  if (usedQuizIds.length >= 24) usedQuizIds = [quiz.id];
   resetAllInputs();
-  store.dispatch({ type: 'OPEN_ORDER_QUIZ', payload: { quiz } });
+  store.dispatch({ type: 'OPEN_ORDER_QUIZ' });
 }
 
 function submitQuizChoice(index) {
   const aq = store.getState().activeQuiz;
-  if (!aq || aq.result) return;
-  const evaluation = evaluateQuiz(aq.quiz, index);
+  if (!aq || aq.solved) return;
   store.dispatch({
     type: 'SUBMIT_QUIZ_ANSWER',
-    payload: { choiceIndex: index, evaluation },
+    payload: { choiceIndex: index },
   });
 }
 
@@ -458,13 +611,27 @@ btnStart.addEventListener('click', () => {
   ensureAudio();
   settingsOpen = false;
   exitOpen = false;
-  usedQuizIds = [];
+  studio.close();
   store.dispatch({ type: 'START_GAME' });
+});
+
+btnOpenStudio.addEventListener('click', () => {
+  ensureAudio();
+  resetAllInputs();
+  studio.open();
+});
+
+btnSettingsStudio.addEventListener('click', () => {
+  ensureAudio();
+  settingsOpen = false;
+  syncSettingsModal(store.getState());
+  studio.open();
 });
 
 btnHowTo.addEventListener('click', () => {
   ensureAudio();
   settingsOpen = true;
+  setSettingsTab('main');
   syncSettingsModal(store.getState());
 });
 
@@ -472,6 +639,7 @@ btnSettings.addEventListener('click', () => {
   ensureAudio();
   resetAllInputs();
   settingsOpen = true;
+  setSettingsTab('main');
   if (store.getState().phase === 'playing') {
     store.dispatch({ type: 'PAUSE_GAME' });
   } else {
@@ -481,11 +649,36 @@ btnSettings.addEventListener('click', () => {
 
 btnSettingsClose.addEventListener('click', () => {
   settingsOpen = false;
-  if (store.getState().phase === 'playing' && !exitOpen) {
+  if (store.getState().phase === 'playing' && !exitOpen && !studio.isOpen()) {
     store.dispatch({ type: 'RESUME_GAME' });
   } else {
     syncSettingsModal(store.getState());
   }
+});
+
+tabSettingsMain.addEventListener('click', () => setSettingsTab('main'));
+tabSettingsRecipes.addEventListener('click', () => setSettingsTab('recipes'));
+
+for (const btn of quizTriggerBtns) {
+  btn.addEventListener('click', () => {
+    store.dispatch({ type: 'UPDATE_SETTINGS', payload: { quizTrigger: btn.dataset.trigger } });
+  });
+}
+
+for (const btn of presetBtns) {
+  btn.addEventListener('click', () => {
+    store.dispatch({ type: 'UPDATE_SETTINGS', payload: { difficultyPreset: btn.dataset.preset } });
+  });
+}
+
+rangeChopTaps.addEventListener('input', () => {
+  store.dispatch({ type: 'UPDATE_SETTINGS', payload: { chopTaps: Number(rangeChopTaps.value) } });
+});
+rangeCookTime.addEventListener('input', () => {
+  store.dispatch({ type: 'UPDATE_SETTINGS', payload: { cookTime: Number(rangeCookTime.value) } });
+});
+rangeBurnGrace.addEventListener('input', () => {
+  store.dispatch({ type: 'UPDATE_SETTINGS', payload: { burnGrace: Number(rangeBurnGrace.value) } });
 });
 
 toggleSoundBtn.addEventListener('click', () => {
@@ -512,7 +705,7 @@ btnExit.addEventListener('click', () => {
 
 btnExitCancel.addEventListener('click', () => {
   exitOpen = false;
-  if (store.getState().phase === 'playing' && !settingsOpen) {
+  if (store.getState().phase === 'playing' && !settingsOpen && !studio.isOpen()) {
     store.dispatch({ type: 'RESUME_GAME' });
   } else {
     exitModal.classList.add('hidden');
@@ -522,13 +715,13 @@ btnExitCancel.addEventListener('click', () => {
 btnExitConfirm.addEventListener('click', () => {
   exitOpen = false;
   settingsOpen = false;
+  studio.close();
   resetAllInputs();
   store.dispatch({ type: 'RETURN_TO_TITLE' });
 });
 
 btnRestart.addEventListener('click', () => {
   ensureAudio();
-  usedQuizIds = [];
   store.dispatch({ type: 'START_GAME' });
 });
 
@@ -559,7 +752,7 @@ function releaseJoystick() {
 }
 
 joystickZone.addEventListener('pointerdown', (e) => {
-  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz) return;
+  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen()) return;
   if (e.pointerType === 'pen' && e.buttons === 0) return;
   if (joystickPointerId !== null) return;
   e.preventDefault();
@@ -623,7 +816,7 @@ joystickZone.addEventListener('lostpointercapture', (e) => {
   if (e.pointerId === joystickPointerId) releaseJoystick();
 });
 
-// Right-bottom 2 buttons (`사용하기` supports Tap + Hold; `주문 받기` opens Quiz)
+// Right-bottom 2 buttons
 let usePointerId = null;
 
 function releaseUseButton() {
@@ -633,7 +826,7 @@ function releaseUseButton() {
 }
 
 btnUse.addEventListener('pointerdown', (e) => {
-  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz) return;
+  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen()) return;
   if (e.pointerType === 'pen' && e.buttons === 0) return;
   e.preventDefault();
   ensureAudio();
@@ -661,8 +854,14 @@ btnOrder.addEventListener('pointerdown', (e) => {
   requestOrderQuiz();
 });
 
-// Keyboard support (simultaneous with touch/S-Pen)
+// Keyboard support (simultaneous with touch/S-Pen, guarded during Studio/form typing)
 const pressedKeys = new Set();
+
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
 
 function syncKeyboardVector() {
   if (joystickPointerId !== null) return;
@@ -685,7 +884,12 @@ window.addEventListener('keydown', (e) => {
   const state = store.getState();
 
   if (e.code === 'Escape') {
-    if (settingsOpen) {
+    if (studio.isOpen()) {
+      studio.close();
+      if (state.phase === 'playing' && !settingsOpen && !exitOpen) {
+        store.dispatch({ type: 'RESUME_GAME' });
+      }
+    } else if (settingsOpen) {
       btnSettingsClose.click();
     } else if (exitOpen) {
       btnExitCancel.click();
@@ -695,9 +899,14 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
+  // Never intercept typing inside Question Studio or form controls
+  if (studio.isOpen() || isTypingTarget(e.target)) {
+    return;
+  }
+
   // Quiz number shortcuts (1~4)
   if (state.activeQuiz) {
-    if (!state.activeQuiz.result) {
+    if (!state.activeQuiz.solved) {
       if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
         const idx = Number(e.code.replace('Digit', '')) - 1;
         submitQuizChoice(idx);
@@ -735,6 +944,9 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('keyup', (e) => {
+  if (studio.isOpen() || isTypingTarget(e.target)) {
+    return;
+  }
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
     pressedKeys.delete(e.code);
     syncKeyboardVector();
@@ -757,10 +969,23 @@ window.addEventListener('orientationchange', () => {
   setTimeout(() => renderer.resize(), 120);
 });
 
+// Auto-import shared quiz set if #quiz=... or ?quiz=... is present in URL
+async function checkSharedQuizUrl() {
+  const token = extractQuizTokenFromLocation(window.location);
+  if (!token) return;
+  const res = await studio.importSharedToken(token);
+  if (res.ok && window.history?.replaceState) {
+    const cleanUrl = window.location.pathname;
+    window.history.replaceState(null, '', cleanUrl);
+  }
+}
+
 // Initialize UI & start 60Hz game loop
 renderRecipeGuide();
+updateActiveSetLabels();
 syncHud(store.getState());
 renderer.resize();
+checkSharedQuizUrl();
 
 function loop(now) {
   const dt = Math.min((now - lastFrameTime) / 1000, 0.05);
@@ -770,7 +995,6 @@ function loop(now) {
   const state = store.getState();
   renderer.render(state, dt);
 
-  // Smooth 10Hz order countdown bar refresh
   if (now - lastHudTick >= 100 && state.phase === 'playing' && !state.paused && !state.activeQuiz) {
     lastHudTick = now;
     syncOrders(state);

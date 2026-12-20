@@ -487,7 +487,7 @@ export function parseLayout(layout = LAYOUT) {
 /**
  * Contextual Korean button sub-label for the primary `사용하기` button.
  */
-export function getActionHint(station, heldItem, orders = []) {
+export function getActionHint(station, heldItem, orders = [], quizTrigger = 'order') {
   if (!station) return '사용하기';
   switch (station.type) {
     case 'crate':
@@ -526,7 +526,7 @@ export function getActionHint(station, heldItem, orders = []) {
       if (heldItem && heldItem.kind === 'plate' && !heldItem.dirty) {
         const match = matchPlateToRecipe(heldItem.contents);
         if (match && orders.some((o) => o.recipeId === match.id)) {
-          return '서빙하기!';
+          return quizTrigger === 'order' ? '서빙하기!' : '퀴즈 서빙!';
         }
         return '서빙 벨';
       }
