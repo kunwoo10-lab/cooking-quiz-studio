@@ -1063,6 +1063,24 @@ export function createRenderer2D(canvas) {
       const iy = py - bob + Math.sin(ang) * s * 0.34 - s * 0.06;
       drawItem(ix, iy, s * 0.66, player.heldItem);
     }
+
+    // Nickname badge in cooperative multiplayer mode
+    if (player._showName && player.name) {
+      const ny = py - bob - s * 0.48;
+      ctx.font = `700 ${Math.max(10, Math.round(s * 0.2))}px "Noto Sans KR", sans-serif`;
+      const tw = ctx.measureText(player.name).width;
+      const bw = tw + 14;
+      const bh = Math.max(16, s * 0.28);
+      drawFillRoundRect(ctx, px - bw / 2, ny - bh / 2, bw, bh, bh / 2, 'rgba(46, 33, 27, 0.82)');
+      ctx.fillStyle = player.color || '#D95B38';
+      ctx.beginPath();
+      ctx.arc(px - bw / 2 + 7, ny, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFF8EE';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(player.name, px + 3, ny + 0.5);
+    }
   }
 
   function updateEffects(state, dt) {
@@ -1173,7 +1191,7 @@ export function createRenderer2D(canvas) {
     }
 
     // 3. Stations in row order for clean 2.5D overlap
-    const primaryPlayer = state.players.p1 || Object.values(state.players)[0];
+    const primaryPlayer = state.players[state.localPlayerId] || state.players.p1 || Object.values(state.players)[0];
     const stationList = Object.values(state.stations).sort((a, b) => a.row - b.row || a.col - b.col);
     for (const st of stationList) {
       drawStation(st, state, primaryPlayer);
@@ -1181,7 +1199,9 @@ export function createRenderer2D(canvas) {
 
     // 4. Chefs sorted by vertical position
     const players = Object.values(state.players).sort((a, b) => a.y - b.y);
+    const showNames = players.length > 1;
     for (const pl of players) {
+      pl._showName = showNames;
       drawPlayer(pl);
     }
 

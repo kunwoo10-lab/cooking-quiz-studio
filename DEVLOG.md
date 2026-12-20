@@ -1,78 +1,94 @@
 # DEVLOG — Cooking Quiz Studio (쿠킹 퀴즈 스튜디오)
 
-## 3단계 완료 요약 (`feat/step-3`)
+## 4단계 완료 요약 (`feat/step-4`)
 
-- **브랜치**: `feat/step-3` (`main` `10376af`에서 분기, `feat/step-2` 병합 포함)
-- **목표**: `LAYOUT` 공용 좌표 기반 **Three.js 고정 쿼터뷰 3D 렌더러(`render3d.js`)** 도입, **갤럭시 탭 S6 Lite(4GB RAM, 60Hz) 최적화**, `3D ↔ 2D` 전환 및 자동 폴백, `version.json` 캐시 자동 갱신
+- **브랜치**: `feat/step-4` (`main` `c4aaedb`에서 분기, `feat/step-3` 병합 포함)
+- **목표**: `store.js`의 **`cloudStore`(Firebase Realtime Database)** 어댑터 확장, **모둠 협동 학급방**(교사 생성·6자리 코드·QR 코드·대기실·동시 시작), **트랜잭션 기반 동시성 제어**, **네트워크 끊김/재연결 배너**, **교사 실시간 모니터 및 학생별 정답률·참여도 CSV 다운로드** 완성
 
-### 1) 업데이트된 파일 구조
+### 1) 최종 전체 파일 구조 (1~4단계)
 
 ```text
 cooking-quiz-studio/
-├── vendor/three/
-│   ├── three.module.min.js       # [신규] 고정 버전 Three.js v0.170.0 (MIT, 자체 호스팅 ESM, 676KB)
-│   ├── BufferGeometryUtils.js    # [신규] 상대 경로 패치된 mergeGeometries 유틸리티 (32KB)
-│   └── LICENSE                   # [신규] Three.js MIT 라이선스
-├── version.json                  # [신규] 배포 버전 매니페스트 (3.0.0)
-├── render3d.js                   # [신규] 고정 쿼터뷰 3D 렌더러(정적 병합·동적 풀링·Blob Shadow·저사양 프리셋)
-├── render2d.js                   # 2D Canvas 렌더러(폴백 및 2D 보기 전환 유지)
-├── store.js                      # renderMode('3d'|'2d'), renderQuality('auto'|'low'|'high') 설정 추가
-├── index.html                    # version.json 캐시 갱신 스크립트, 이중 캔버스(#game-canvas-3d / #game-canvas), #fx-layer, FPS·모드 표시
-├── style.css                     # .stage-canvas, #fx-layer 투영 팝업/배지, #perf-status-bar 스타일
-├── game.js                       # 3D/2D 핫스왑, webglcontextlost 자동 2D 폴백, 실시간 FPS(0.5초 주기) 측정
-├── kitchen.js                    # 단일 LAYOUT(14×9) & gridToWorld 공용 좌표(변경 없음)
-├── quiz.js                       # 범용 퀴즈 10문항 샘플·localStorage·JSON·압축 URL 공유(회귀 없음)
-├── studio.js                     # 문제 스튜디오 모달(회귀 없음)
-├── DEVLOG.md                     # 1·2·3단계 완료 기록 및 4단계(Firebase 모둠 협동 학급방) 준비 사항
+├── index.html                  # 진입 HTML(version.json 자동 캐시 갱신, 이중 캔버스 3D/2D, 퀴즈·스튜디오·학급방·QR·교사 모니터 마크업)
+├── style.css                   # 따뜻한 주방 디자인 토큰, S6 Lite 가로 1000×600 반응형 HUD·모달·QR·교사 모니터 스타일
+├── game.js                     # 입력·오디오·루프·FPS 측정·3D/2D 폴백, localStore ↔ cloudStore 동적 교체(attachStore), ?room= 자동 입력
+├── kitchen.js                  # 단일 LAYOUT(14×9) & gridToWorld 공용 좌표, 재료·조리 규칙·메뉴 6종
+├── quiz.js                     # 범용 퀴즈 10문항 기본 샘플, localStorage CRUD, 안전 이미지 리사이즈, JSON/압축 URL(#quiz=z1.) 공유
+├── studio.js                   # 문제 스튜디오(#studioModal) 편집기 컨트롤러
+├── store.js                    # localStore(1인) + cloudStore(Firebase RTDB/in-memory 데모)·원자적 트랜잭션·CSV 내보내기(buildClassroomCsv)
+├── classroom.js                # 학급방 모달, 오프라인 SVG QR 모달, 동기화 카운트다운, 네트워크 배너, 교사 실시간 모니터·자동 라운드 종료
+├── firebase-config.js          # [4단계 신규] Firebase 설정 분리(빈 값 유지 시 1인 모드·에디터 100% 독립 동작)
+├── FIREBASE_SETUP.md           # [4단계 신규] 초보자용 Firebase Spark 무료 프로젝트·RTDB·익명 로그인·보안 규칙 설정 가이드
+├── render2d.js                 # 2D Canvas 렌더러(멀티플레이 닉네임 배지·폴백 지원)
+├── render3d.js                 # Three.js 고정 쿼터뷰 3D 렌더러(정적 병합·객체 풀링·Blob Shadow·저사양 프리셋·셰프 컬러/이름 태그)
+├── version.json                # 배포 버전 매니페스트 (4.0.0, step: 4)
+├── vendor/
+│   ├── qrcode.js               # [4단계 신규] qrcode-generator v1.4.4 자체 호스팅 ESM (오프라인 SVG QR 생성)
+│   └── three/
+│       ├── three.module.min.js # 고정 버전 Three.js v0.170.0 (MIT, 자체 호스팅 ESM)
+│       ├── BufferGeometryUtils.js # 상대 경로 패치된 mergeGeometries 유틸리티
+│       └── LICENSE
+├── DEVLOG.md                   # 1~4단계 완료 기록, 검증 결과, 배포 및 테스트 체크리스트
 └── README.md
 ```
 
-### 2) 핵심 구현 및 최적화
+### 2) 4단계 핵심 구현
 
-- **로컬 Three.js ESM 번들 (`./vendor/three/`)**:
-  - `three@0.170.0` (MIT) 단일 파일과 `BufferGeometryUtils.js`(`from './three.module.min.js'`)를 저장소 내부에 포함하여 GitHub Pages에서 별도 빌드·외부 CDN 의존성 없이 동작합니다.
-- **S6 Lite 60fps 방어 설계 (`render3d.js`)**:
-  - `isLowSpecDevice()`(`pointer: coarse`, Android/모바일/SM-P61 UA, `deviceMemory <= 4`) 감지 시 **처음부터 저사양 프리셋(`antialias: false`, `shadowMap.enabled = false`, `pixelRatio ≤ 1.0`, 추가 `PointLight` 비활성)**으로 시작하여 초반 프레임 드랍과 셰이더 재컴파일 멈춤을 방지합니다.
-  - 정적 요소(주방 외곽 바닥, 14×9 체커 바닥, 벽, 조리대, 재료 상자, 도마/믹서/화덕/서빙 어닝/반납대/싱크대 수조·수도꼭지/접시 선반/쓰레기통)를 모두 `mergeGeometries`로 **단일 정적 메시**로 병합(버텍스 컬러 `MeshLambertMaterial`).
-  - 접시·재료·음식·셰프·진행 바·파티클(48개)·투영 팝업(10개)·배지(8개)의 `Geometry`/`Material`/DOM 노드를 초기 1회 생성 후 `.visible`/`.scale`/`.transform`만 갱신하는 풀링 구조로 GC 끊김을 억제했습니다.
-  - 실시간 그림자 대신 셰프 발밑 원형 가짜 그림자(**Blob Shadow**, `CircleGeometry`)와 스피드 업 펄스 링(`RingGeometry`)을 사용합니다.
-- **`3D ↔ 2D` 전환 및 자동 안전망 (`game.js`, `index.html`)**:
-  - 설정창에서 `3D / 2D` 보기 전환 및 `3D 품질(자동 / 저사양 / 고화질)`을 즉시 전환할 수 있으며, 게임 진행 상태(타이머·주문·점수)가 그대로 유지됩니다.
-  - WebGL 초기화 실패 또는 런타임 `webglcontextlost` 이벤트 발생 시 자동으로 `2D (WebGL 폴백)` 모드로 전환하고 안내 토스트를 표시합니다.
-- **배포 캐시 자동 갱신 & 성능 모니터**:
-  - `index.html` `<head>`의 경량 스크립트가 `./version.json?t=...`를 `no-store`로 조회해 버전 변경 시 `sessionStorage` 1회 가드와 함께 `?v=<version>`으로 자동 새로고침합니다(오프라인 시 무음 무시).
-  - 설정창 상단 `#perf-status-bar`에서 실시간 **`FPS` 및 현재 렌더 모드(`3D (저사양)` / `3D (고화질)` / `2D (Canvas)` / `2D (WebGL 폴백)`)**를 표시합니다.
+- **Firebase 분리 및 독립 안전 설계 (`firebase-config.js`, `store.js`, `FIREBASE_SETUP.md`)**:
+  - `FIREBASE_CONFIG`가 비어 있으면 `isFirebaseConfigured()`가 `false`를 반환하고, Firebase ESM SDK(`gstatic.com/firebasejs/10.14.1`)를 아예 동적 import 하지 않아 1인 모드와 문제 스튜디오가 네트워크 오류 없이 100% 독립 동작합니다.
+  - Firebase 미설정 상태에서도 교사가 UI 흐름을 체험할 수 있도록 `createMemoryRtdbBackend()` 기반 **로컬 데모 미리보기** 버튼을 제공합니다.
+  - `FIREBASE_SETUP.md`에 Spark 무료 프로젝트 생성, `asia-southeast1` Realtime Database, 익명 로그인(Anonymous Auth), GitHub Pages 승인된 도메인 등록, 실제 DB 경로(`rooms/$roomCode`)와 일치하는 보안 규칙 JSON을 초보자 기준으로 정리했습니다.
+- **학급방 생성·입장·동기화 시작 (`classroom.js`, `store.js`, `vendor/qrcode.js`)**:
+  - 교사가 모둠 수(1~6개), 모둠당 인원(2~5명), 제한 시간(2~5분), 퀴즈 세트, 출제 시점, 난이도 프리셋을 고르면 6자리 방 코드와 **오프라인 `<svg>` QR 코드 크게 보기 모달(`#qrModal`)**을 생성합니다.
+  - QR 스캔/링크(`?room=XXXXXX` 또는 `#room=XXXXXX`) 접속 시 학생 입장 탭과 6자리 코드가 자동 입력됩니다.
+  - 학생은 대기실에서 모든 모둠 현황을 확인하며 빈 모둠으로 이동(`switchGroup`)할 수 있고, 게임이 이미 시작되었거나 종료된 방은 입장을 깔끔하게 안내 차단합니다(`lobby` 전용).
+  - 교사가 `전체 게임 시작`을 누르면 `startAt`/`endAt` 서버 오프셋 기준 시각을 기록해 모든 기기가 같은 카운트다운 후 동시에 시작하고, 학생 `state.timeLeft`도 방 제한 시간으로 즉시 동기화됩니다.
+- **실시간 모둠 협동 & 원자적 트랜잭션 (`store.js`, `render2d.js`, `render3d.js`)**:
+  - `applyGroupInteraction`, `commitGroupOrder`, `commitGroupServeWithQuiz`, `handleHoldWorkPulse`, `runLeaderMaintenance`를 `runTransaction`으로 처리해 중복 집기·접시 증발·덮어쓰기를 방지합니다.
+  - 트랜잭션 콜백이 `res.committed === true`일 때만 `pendingStatsPatch`와 반환 주문을 반영하도록 안전 가드를 적용했습니다.
+  - 플레이어 위치 동기화는 약 80ms 간격으로 쓰로틀링하여 `heldItem` 필드를 절대 덮어쓰지 않고, 2D/3D 렌더러는 `state.localPlayerId` 기준으로 내 셰프를 추적하며 2인 이상일 때만 닉네임 배지와 앞치마 컬러를 표시합니다.
+  - 네트워크 끊김·복구(`.info/connected`)를 감지해 상단 배너(`#network-banner`)로 안내하고 자동 재연결합니다.
+- **교사 실시간 모니터 & CSV 다운로드 (`classroom.js`, `store.js`)**:
+  - 모둠별 순위·점수·완성 요리 수·콤보·남은 주문 수·남은 시간을 실시간 표시하며, 타이머 만료 시 교사 모니터가 `cloud.endRoomGame()`을 자동 호출해 라운드를 깔끔하게 종료합니다.
+  - **학생별 결과 CSV 다운로드**는 UTF-8 BOM(`\uFEFF`)을 포함해 Excel 한글 깨짐 없이 방 코드·모둠·닉네임·퀴즈 시도/정답/첫 시도/정답률(%)·참여 액션·서빙/설거지 기여를 내려받습니다(쉼표·따옴표 이스케이프 적용).
 
-### 3) 3단계 검증 결과
+### 3) 4단계 검증 결과
 
-- **구문 및 Node ESM 회귀 검증**:
-  - `node --check kitchen.js quiz.js store.js render2d.js render3d.js studio.js game.js` 통과.
-  - `STEP3_LOGIC_AND_REGRESSION_OK { version: '3.0.0', score: 225, plates: 4, tokenLen: 2061 }`: `version.json`, 로컬 `three@0.170.0`·`mergeGeometries` 로딩, `renderMode`/`renderQuality` 설정, 1·2단계 전체 루프(퀴즈 재도전/첫 시도 스피드 버프, `serve` 퀴즈 서빙, 반납→싱크대 설거지, 접시 총량 4개 보존, 러시타임, 게임 오버, JSON/URL 공유) 통과.
+- **구문 검사 (`node --check`)**:
+  - `firebase-config.js kitchen.js quiz.js store.js render2d.js render3d.js studio.js classroom.js game.js vendor/qrcode.js` 전체 통과 (exit 0).
+- **자동화 Node ESM 회귀 및 동시성 테스트**:
+  - `STEP4_ALL_CHECKS_PASSED { roomCode: 'N94JWD', csvLines: 4, tokenLen: 2061, localScore: 238, cloudG1Score: 125, boostRatio: 1.35, svgLen: 15204, connEvents: 3 }`
+  - 확인 항목:
+    - 기본 `isFirebaseConfigured() === false`, `version.json` `4.0.0` (step `4`), 오프라인 QR `<svg>` 생성(`15204` bytes)
+    - 1~3단계 회귀: 샘플 10문항 JSON 내보내기/불러오기, `#quiz=z1.` 압축 공유(`2061`자), 난이도 프리셋/슬라이더, `renderMode`/`renderQuality`, 오답 재도전 및 첫 시도 +50점·`1.35x` 스피드 버프, 굽기·탐·러시타임·서빙·설거지, 접시 총량 4개 불변
+    - 4단계 `cloudStore`(공유 인메모리 RTDB 백엔드, 교사 1 + 학생 3): 방 생성, 정원 초과 차단(`maxPerGroup`), 대기실 3개 모둠 노출 및 `switchGroup('g3')`, 동시 시작(`endAt - startAt === 180000`) 및 진행 중 방 입장 차단
+    - **동시성 트랜잭션 테스트**: 공유 조리대 토마토 1개·마지막 접시 1개를 두 학생이 동시 `INTERACT_PRESS` → **정확히 1명만 획득** 및 조리대 비움 검증
+    - 퀴즈 오답·정답 통계(`members/{uid}/stats`), 서빙 후 교사 모니터 반영, 끊김/재연결 이벤트, CSV UTF-8 BOM 및 쉼표·따옴표 이스케이프(`50.0%` 정답률)
 - **브라우저 검증 (`1000×600` 태블릿 가로 뷰포트)**:
-  - 초기 로드 HTTP 200, 콘솔 오류 **0건**, `version.json` 무한 새로고침 없음.
-  - `#game-canvas-3d` 쿼터뷰 주방 전체 프레이밍(상단 재료 상자 5종, 좌측 도마/믹서/쓰레기통, 우측 화덕/서빙 벨/반납대/싱크대/접시 선반, 하단 조리대) 정상 확인.
-  - 설정창 성능 모니터: `3D (고화질)` → `3D (저사양)` → `2D (Canvas)` → `3D (저사양)` 전환 시 타이머·주문 카드 보존 및 캔버스 가시성/품질 버튼 비활성화 연동 확인. (※ 헤드리스 리눅스 환경의 CPU 소프트웨어 WebGL에서는 8~19 FPS로 표시되며, 실제 갤럭시 탭 S6 Lite Mali-G72 GPU 실기기에서 60fps 검증 예정.)
-  - `#questionOverlay`(2×2, `388×70px`) 및 `#studioModal`(샘플 10문항) 회귀 없음 확인.
+  - `http://localhost:8768/` 초기 로드 HTTP 200, 앱 콘솔 오류 **0건**(`firebase-config.js` 빈 값 상태에서 오류 없음; 브라우저 검증 도구 한계로 네트워크 목록 직접 캡처는 미지원).
+  - 1~3단계 회귀: `1인 영업 시작` → `#game-canvas-3d` 정상 표시, 설정창 `3D / 2D` 토글 및 FPS 모니터 표시(헤드리스 CPU 소프트웨어 WebGL 기준 7~8 FPS), `Q` → `#questionOverlay` 2×2(`388×70px`) 정상 응답·종료, `#studioModal` 10문항 확인.
+  - 4단계 학급방 데모 흐름: `Firebase 미설정 (로컬 1인 정상 동작)` 배지 및 `<code>firebase-config.js</code>` 안내 정상 렌더링, 대기실 6자리 방 코드(`WMVXT8`) 및 4개 모둠 카드, `#qrModal` `248×248` 선명한 `<svg>` QR + `W M V X T 8` 표시(클리핑 없음), `#teacherMonitorOverlay`(`Q2B4M9`, `02:51`) 헤더 버튼·4개 모둠 카드·학생 통계 표 겹침/잘림 없음(스크린샷 육안 확인).
+  - `http://localhost:8768/?room=K7M4P9` 접속 시 학생 입장 탭 활성화 및 방 코드 `K7M4P9` 자동 입력 확인.
 
 ---
 
-## 4단계 (Firebase 모둠 협동 학급방) 준비 사항
+## GitHub Pages 배포 및 다중 기기 Firebase 테스트 체크리스트
 
-1. **`firebaseStore` 어댑터 구현 (`store.js` 인터페이스 준수)**
-   - 기존 `getState()`, `subscribe()`, `onEvent()`, `dispatch(action)`, `tick(dt)`, `getMeta()` 계약에 맞춰 `localStore`를 교체할 수 있도록 `getActiveStore()` / `setActiveStore()` 훅 활용.
-   - `players` 맵에 학생별 `uid`, 닉네임, 앞치마 색상(`color`), `heldItem`, 위치(`x, y, facingX, facingY`)를 동기화.
-2. **학급방 로비 & 모둠 코드(`roomCode`)**
-   - 교사가 4~6자리 입장 코드와 문제 세트를 지정해 방을 생성하고, 학생들은 코드 입력만으로 최대 2~4인 모둠에 참여.
-   - 모둠별 공동 점수, 퀴즈 정답률, 실시간 협동 콤보 대시보드 설계.
-3. **권한 분리 & 충돌 방지**
-   - 호스트(또는 선출된 리더 클라이언트)가 `tick(dt)` 시뮬레이션(주문·화덕·반납대·접시 총량 4개 보존)을 실행하고, 게스트는 `SET_PLAYER_INPUT` / `INTERACT_PRESS` / `INTERACT_HOLD` 액션만 전송.
-   - 동일 조리대·접시 선반·싱크대 동시 상호작용 시 트랜잭션/시퀀스 검증으로 접시 복제·증발 방지.
-4. **교사 전용 공유 & 보안 규칙**
-   - Firebase Anonymous Auth + 방 단위 Firestore/RTDB 보안 규칙, 커스텀 퀴즈 세트를 방 생성 시 스냅샷으로 고정 배포하여 수업 중 일관된 문제 제공.
+1. **GitHub Pages 배포**:
+   - 로컬 `feat/step-4`(및 `main`에 병합된 2·3·4단계)를 검토 후 GitHub 원격 저장소에 푸시합니다.
+   - GitHub 저장소 **Settings → Pages**에서 `Deploy from a branch` (`main` / `/ (root)`)가 활성화되어 있는지 확인합니다.
+   - 배포 후 `version.json`이 `4.0.0`으로 응답하며 태블릿에서 한 번 자동 캐시 갱신되는지 확인합니다.
+2. **Firebase 실연결 (학급방 사용 시)**:
+   - `FIREBASE_SETUP.md` 순서대로 Spark 프로젝트 → Anonymous Auth → 승인된 도메인(`<아이디>.github.io`) → Realtime Database(`asia-southeast1`) → 보안 규칙 게시 → `firebase-config.js` 입력 후 재배포합니다.
+3. **실기기 수업 전 리허설**:
+   - 교사 PC에서 `학급방 (모둠 협동)` → `학급방 만들기` → `QR 코드 크게 보기`로 띄웁니다.
+   - 갤럭시 탭 S6 Lite 2~3대에서 QR 스캔 → 같은 모둠 입장 → 대기실 명단 동기화 확인 → 교사 `전체 게임 시작` → 3-2-1 동시 시작 및 60fps 체감 확인.
+   - 동일 조리대 재료 동시 집기·서빙·퀴즈·Wi-Fi 일시 차단/복구(상단 배너) 테스트 후 `학생별 결과 CSV 다운로드`를 Excel에서 열어 한글·정답률·참여도를 확인합니다.
 
 ---
 
-## 1·2단계 완료 기록 (요약)
+## 이전 단계 완료 기록 (요약)
 
-- **1단계 (`feat/step-1` → `main` `86f6de2`)**: 14×9 `LAYOUT` 기반 요리·서빙·설거지 루프, 메뉴 6종, 3분 타이머 + 마지막 45초 러시타임(×1.5), 갤럭시 탭 S6 Lite 터치/S펜 자동 감지·좌측 플로팅 조이스틱·우하단 2버튼(`주문 받기`·`사용하기`)·상단 유틸(`설정`·`나가기`), PC 키보드 동시 지원.
-- **2단계 (`feat/step-2` → `main` `10376af`)**: 기본 샘플 10문항, `#studioModal` 문제 스튜디오(`localStorage` 자동 저장, 안전 이미지 검증/리사이즈), JSON 내보내기/불러오기, `#quiz=z1...` 압축 URL 공유, 퀴즈 출제 시점(`주문 받기`/`서빙 제출`/`둘 다`), 오답 재도전 및 첫 시도 +50점·7초 속도 버프(×1.35), `#questionOverlay` 양손 엄지 2×2 배치, 난이도 프리셋(`편안함`/`기본`/`도전`) 및 슬라이더 3종.
+- **1단계 (`feat/step-1` → `main` `86f6de2`)**: 14×9 `LAYOUT` 기반 요리·서빙·설거지 루프, 메뉴 6종, 3분 타이머 + 마지막 45초 러시타임(×1.5), 갤럭시 탭 S6 Lite 터치/S펜 자동 감지·좌측 플로팅 조이스틱·우하단 2버튼·PC 키보드 동시 지원.
+- **2단계 (`feat/step-2` → 로컬 `main` `10376af`)**: 기본 샘플 10문항, `#studioModal` 문제 스튜디오(`localStorage` 자동 저장, 안전 이미지 검증/리사이즈), JSON 내보내기/불러오기, `#quiz=z1.` 압축 URL 공유, 퀴즈 출제 시점(`주문 받기`/`서빙 제출`/`둘 다`), 오답 재도전 및 첫 시도 +50점·7초 속도 버프(×1.35), 양손 엄지 2×2 배치, 난이도 프리셋 및 슬라이더 3종.
+- **3단계 (`feat/step-3` → 로컬 `main` `c4aaedb`)**: 로컬 `three@0.170.0` 기반 고정 쿼터뷰 3D 렌더러(`render3d.js`), S6 Lite 저사양 프리셋·정적 `mergeGeometries`·객체 풀링·Blob Shadow, `3D/2D` 전환 및 `webglcontextlost` 자동 폴백, `version.json` 캐시 자동 갱신, FPS·모드 표시.

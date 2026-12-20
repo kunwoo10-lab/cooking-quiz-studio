@@ -17,6 +17,7 @@ import {
 } from './quiz.js';
 import {
   localStore,
+  setActiveStore,
   MAX_ORDERS,
   DEFAULT_PLAYER_ID,
   DIFFICULTY_PRESETS,
@@ -24,8 +25,14 @@ import {
 import { createRenderer2D } from './render2d.js';
 import { createRenderer3D } from './render3d.js';
 import { createQuizStudio } from './studio.js';
+import {
+  createClassroomController,
+  extractRoomCodeFromLocation,
+} from './classroom.js';
 
-const store = localStore;
+let store = localStore;
+let storeUnsub = null;
+let storeEventUnsub = null;
 
 const canvas2d = document.getElementById('game-canvas');
 const canvas3d = document.getElementById('game-canvas-3d');
@@ -70,6 +77,7 @@ const titleScreen = document.getElementById('title-screen');
 const titleHighScore = document.getElementById('title-highscore');
 const titleActiveSetName = document.getElementById('title-active-set-name');
 const btnStart = document.getElementById('btn-start');
+const btnOpenClassroom = document.getElementById('btn-open-classroom');
 const btnOpenStudio = document.getElementById('btn-open-studio');
 const btnHowTo = document.getElementById('btn-how-to');
 
@@ -197,9 +205,23 @@ const studio = createQuizStudio({
     updateActiveSetLabels(activeSet);
   },
   onClose() {
-    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen) {
+    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen()) {
       store.dispatch({ type: 'RESUME_GAME' });
     }
+  },
+  showNotice,
+});
+
+// Classroom cooperative mode controller (Firebase RTDB or local demo preview)
+const classroom = createClassroomController({
+  onAttachStore(cloudStore) {
+    attachStore(cloudStore);
+  },
+  onReturnSolo() {
+    attachStore(localStore);
+  },
+  getCurrentSettings() {
+    return store.getState().settings;
   },
   showNotice,
 });
@@ -655,7 +677,7 @@ function syncHud(state) {
     comboBadge.classList.add('hidden');
   }
 
-  const player = state.players[DEFAULT_PLAYER_ID];
+  const player = state.players[state.localPlayerId || DEFAULT_PLAYER_ID] || Object.values(state.players)[0];
   if (player && player.speedBuffTimer > 0 && state.phase === 'playing') {
     speedBuffBadge.classList.remove('hidden');
     speedBuffBadge.textContent = `⚡ 스피드 업 ${player.speedBuffTimer.toFixed(1)}s`;
@@ -686,12 +708,30 @@ function syncHud(state) {
   syncGameOver(state);
 }
 
-// Store subscriptions
-store.subscribe(syncHud);
-store.onEvent((evt) => {
-  if (activeRenderer) activeRenderer.pushEffect(evt);
-  playSfx(evt.type);
-});
+// Dynamic store adapter swap (localStore for Solo, cloudStore for Classroom cooperative mode)
+function attachStore(nextStore) {
+  if (storeUnsub) {
+    storeUnsub();
+    storeUnsub = null;
+  }
+  if (storeEventUnsub) {
+    storeEventUnsub();
+    storeEventUnsub = null;
+  }
+  if (typeof resetAllInputs === 'function' && typeof pressedKeys !== 'undefined') {
+    resetAllInputs();
+  }
+  store = nextStore || localStore;
+  setActiveStore(store);
+  renderedOrderKey = '';
+  renderedQuizKey = null;
+  storeUnsub = store.subscribe(syncHud);
+  storeEventUnsub = store.onEvent((evt) => {
+    if (activeRenderer) activeRenderer.pushEffect(evt);
+    playSfx(evt.type);
+  });
+  syncHud(store.getState());
+}
 
 // Quiz actions
 function requestOrderQuiz() {
@@ -716,8 +756,21 @@ btnStart.addEventListener('click', () => {
   settingsOpen = false;
   exitOpen = false;
   studio.close();
+  classroom.close();
+  if (store !== localStore) {
+    attachStore(localStore);
+  }
   store.dispatch({ type: 'START_GAME' });
 });
+
+if (btnOpenClassroom) {
+  btnOpenClassroom.addEventListener('click', () => {
+    ensureAudio();
+    resetAllInputs();
+    studio.close();
+    classroom.open('teacher');
+  });
+}
 
 btnOpenStudio.addEventListener('click', () => {
   ensureAudio();
@@ -753,7 +806,7 @@ btnSettings.addEventListener('click', () => {
 
 btnSettingsClose.addEventListener('click', () => {
   settingsOpen = false;
-  if (store.getState().phase === 'playing' && !exitOpen && !studio.isOpen()) {
+  if (store.getState().phase === 'playing' && !exitOpen && !studio.isOpen() && !classroom.isModalOpen()) {
     store.dispatch({ type: 'RESUME_GAME' });
   } else {
     syncSettingsModal(store.getState());
@@ -829,7 +882,7 @@ btnExit.addEventListener('click', () => {
 
 btnExitCancel.addEventListener('click', () => {
   exitOpen = false;
-  if (store.getState().phase === 'playing' && !settingsOpen && !studio.isOpen()) {
+  if (store.getState().phase === 'playing' && !settingsOpen && !studio.isOpen() && !classroom.isModalOpen()) {
     store.dispatch({ type: 'RESUME_GAME' });
   } else {
     exitModal.classList.add('hidden');
@@ -841,16 +894,28 @@ btnExitConfirm.addEventListener('click', () => {
   settingsOpen = false;
   studio.close();
   resetAllInputs();
-  store.dispatch({ type: 'RETURN_TO_TITLE' });
+  if (store.getMeta?.().adapter === 'cloudStore') {
+    classroom.leaveActiveRoom();
+  } else {
+    store.dispatch({ type: 'RETURN_TO_TITLE' });
+  }
 });
 
 btnRestart.addEventListener('click', () => {
   ensureAudio();
+  if (store.getMeta?.().adapter === 'cloudStore') {
+    showNotice('선생님이 다음 라운드를 시작하면 자동으로 다시 시작됩니다!', 'info');
+    return;
+  }
   store.dispatch({ type: 'START_GAME' });
 });
 
 btnToTitle.addEventListener('click', () => {
-  store.dispatch({ type: 'RETURN_TO_TITLE' });
+  if (store.getMeta?.().adapter === 'cloudStore') {
+    classroom.leaveActiveRoom();
+  } else {
+    store.dispatch({ type: 'RETURN_TO_TITLE' });
+  }
 });
 
 quizChoices.forEach((btn, idx) => {
@@ -876,7 +941,7 @@ function releaseJoystick() {
 }
 
 joystickZone.addEventListener('pointerdown', (e) => {
-  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen()) return;
+  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen()) return;
   if (e.pointerType === 'pen' && e.buttons === 0) return;
   if (joystickPointerId !== null) return;
   e.preventDefault();
@@ -950,7 +1015,7 @@ function releaseUseButton() {
 }
 
 btnUse.addEventListener('pointerdown', (e) => {
-  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen()) return;
+  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen()) return;
   if (e.pointerType === 'pen' && e.buttons === 0) return;
   e.preventDefault();
   ensureAudio();
@@ -1008,6 +1073,9 @@ window.addEventListener('keydown', (e) => {
   const state = store.getState();
 
   if (e.code === 'Escape') {
+    if (classroom.closeTopmost()) {
+      return;
+    }
     if (studio.isOpen()) {
       studio.close();
       if (state.phase === 'playing' && !settingsOpen && !exitOpen) {
@@ -1023,8 +1091,8 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  // Never intercept typing inside Question Studio or form controls
-  if (studio.isOpen() || isTypingTarget(e.target)) {
+  // Never intercept typing inside Question Studio, Classroom modals, or form controls
+  if (studio.isOpen() || classroom.isModalOpen() || isTypingTarget(e.target)) {
     return;
   }
 
@@ -1068,7 +1136,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('keyup', (e) => {
-  if (studio.isOpen() || isTypingTarget(e.target)) {
+  if (studio.isOpen() || classroom.isModalOpen() || isTypingTarget(e.target)) {
     return;
   }
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
@@ -1108,6 +1176,14 @@ async function checkSharedQuizUrl() {
   }
 }
 
+// Auto-open student join modal when scanning a classroom QR code (?room=XXXXXX or #room=XXXXXX)
+function checkRoomJoinUrl() {
+  const code = extractRoomCodeFromLocation(window.location);
+  if (code) {
+    classroom.openJoinWithCode(code);
+  }
+}
+
 // Read-only diagnostic hook for checking active render mode/FPS without mutating state
 window.__cqsDebug = {
   getRenderInfo() {
@@ -1117,17 +1193,19 @@ window.__cqsDebug = {
       fallback: webglFallbackReason,
       fps: currentFps,
       renderer: activeRenderer?.getInfo?.() || { mode: activeRenderMode },
+      storeAdapter: store.getMeta?.()?.adapter || 'unknown',
     };
   },
 };
 
-// Initialize renderer & UI, then start 60Hz game loop
+// Initialize renderer, store adapter & UI, then start 60Hz game loop
 const initialSettings = store.getState().settings;
 initRenderer(initialSettings.renderMode, initialSettings.renderQuality);
 renderRecipeGuide();
 updateActiveSetLabels();
-syncHud(store.getState());
+attachStore(localStore);
 checkSharedQuizUrl();
+checkRoomJoinUrl();
 
 function loop(now) {
   const dt = Math.min((now - lastFrameTime) / 1000, 0.05);

@@ -50,6 +50,17 @@
     <canvas id="game-canvas-3d" class="stage-canvas" aria-label="쿠킹 퀴즈 스튜디오 3D 주방 화면"></canvas>
     <div id="fx-layer" aria-hidden="true"></div>
 
+    <!-- Network disconnect / reconnect banner -->
+    <div id="network-banner" class="network-banner hidden" role="alert" aria-live="assertive"></div>
+
+    <!-- Synchronized start countdown overlay -->
+    <div id="syncCountdownOverlay" class="sync-countdown hidden" role="status" aria-live="assertive">
+      <div class="sync-countdown-card">
+        <span>모둠 협동 주방 시작까지</span>
+        <strong id="sync-countdown-num">3</strong>
+      </div>
+    </div>
+
     <!-- Portrait rotation hint for tablets -->
     <div id="rotate-hint" role="status" aria-live="polite">
       가로 화면으로 돌리면 더 넓고 쾌적하게 요리할 수 있어요!
@@ -141,11 +152,11 @@
     <!-- Title Screen -->
     <section id="title-screen" class="overlay-screen" role="dialog" aria-labelledby="title-heading">
       <div class="title-card">
-        <div class="brand-tag">STEP 3 · 3D 쿼터뷰 주방 &amp; 범용 퀴즈</div>
+        <div class="brand-tag">STEP 4 · 3D 주방 &amp; Firebase 모둠 협동 학급방</div>
         <h1 id="title-heading">쿠킹 퀴즈 스튜디오</h1>
         <p class="title-desc">
-          재료를 손질하고 요리해 서빙하세요.<br />
-          선생님·사용자가 직접 만든 <strong>문제 세트</strong>를 연결해 링크로 공유할 수 있습니다!
+          혼자 연습하거나 <strong>학급방</strong>에서 모둠 친구들과 실시간 협동 요리를 즐기세요.<br />
+          선생님이 만든 <strong>문제 세트</strong>를 연결하고 결과 CSV까지 한 번에 받을 수 있습니다!
         </p>
 
         <div id="title-active-set" class="active-set-chip" aria-live="polite">
@@ -176,7 +187,8 @@
         </div>
 
         <div class="title-actions">
-          <button id="btn-start" type="button" class="primary-btn">영업 시작</button>
+          <button id="btn-start" type="button" class="primary-btn">1인 영업 시작</button>
+          <button id="btn-open-classroom" type="button" class="coop-btn">학급방 (모둠 협동)</button>
           <button id="btn-open-studio" type="button" class="accent-btn">문제 스튜디오</button>
           <button id="btn-how-to" type="button" class="secondary-btn">설정 &amp; 레시피</button>
         </div>
@@ -530,6 +542,200 @@
         <div class="confirm-actions">
           <button id="btn-to-title" type="button" class="secondary-btn">처음 화면</button>
           <button id="btn-restart" type="button" class="primary-btn">다시 도전</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Classroom Modal (Teacher Room Creation, Student Join & Waiting Lobby) -->
+    <section id="classroomModal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="classroom-title">
+      <div class="modal-card classroom-card">
+        <header class="modal-header">
+          <div class="classroom-head-left">
+            <h2 id="classroom-title">모둠 협동 학급방</h2>
+            <span id="firebase-status-chip" class="chip chip-warn">Firebase 확인 중</span>
+          </div>
+          <div id="class-tabs-wrap" class="modal-tabs" role="tablist" aria-label="학급방 역할">
+            <button id="tab-class-teacher" type="button" class="tab-btn active" role="tab" aria-selected="true">교사 · 방 만들기</button>
+            <button id="tab-class-student" type="button" class="tab-btn" role="tab" aria-selected="false">학생 · 코드 입장</button>
+          </div>
+          <button id="btn-class-close" type="button" class="secondary-btn compact-btn">닫기</button>
+        </header>
+
+        <div id="class-demo-notice" class="class-demo-notice hidden">
+          <strong>안내:</strong> <code>firebase-config.js</code>가 비어 있어도 1인 모드·문제 스튜디오는 100% 정상 동작합니다.
+          여러 태블릿을 연결하려면 <code>FIREBASE_SETUP.md</code>를 따라 설정해 주세요. 아래 <strong>로컬 데모 미리보기</strong>로 학급방 화면을 바로 체험할 수 있습니다.
+        </div>
+
+        <!-- Teacher create form -->
+        <div id="class-panel-teacher" class="class-panel">
+          <div class="class-form-grid">
+            <label class="field-group" for="class-teacher-name">
+              <span>교사 이름</span>
+              <input id="class-teacher-name" type="text" maxlength="20" value="선생님" placeholder="예: 김선생님" />
+            </label>
+            <label class="field-group" for="class-group-count">
+              <span>모둠 수 (1~6개)</span>
+              <select id="class-group-count">
+                <option value="1">1모둠</option>
+                <option value="2">2모둠</option>
+                <option value="3">3모둠</option>
+                <option value="4" selected>4모둠</option>
+                <option value="5">5모둠</option>
+                <option value="6">6모둠</option>
+              </select>
+            </label>
+            <label class="field-group" for="class-max-per-group">
+              <span>모둠당 최대 인원</span>
+              <select id="class-max-per-group">
+                <option value="2">2명</option>
+                <option value="3">3명</option>
+                <option value="4" selected>4명</option>
+                <option value="5">5명</option>
+              </select>
+            </label>
+            <label class="field-group" for="class-duration">
+              <span>라운드 제한 시간</span>
+              <select id="class-duration">
+                <option value="120">2분 (120초)</option>
+                <option value="180" selected>3분 (180초)</option>
+                <option value="240">4분 (240초)</option>
+                <option value="300">5분 (300초)</option>
+              </select>
+            </label>
+            <label class="field-group field-span-2" for="class-quiz-set">
+              <span>퀴즈 세트 선택</span>
+              <select id="class-quiz-set"></select>
+            </label>
+            <label class="field-group" for="class-quiz-trigger">
+              <span>퀴즈 출제 시점</span>
+              <select id="class-quiz-trigger">
+                <option value="order">주문 받기</option>
+                <option value="serve">서빙 제출</option>
+                <option value="both">둘 다</option>
+              </select>
+            </label>
+            <label class="field-group" for="class-difficulty-preset">
+              <span>난이도 프리셋</span>
+              <select id="class-difficulty-preset">
+                <option value="easy">편안함 (3회 / 3.5초 / 9.5초)</option>
+                <option value="normal" selected>기본 (5회 / 4.5초 / 6.5초)</option>
+                <option value="hard">도전 (8회 / 5.5초 / 4.0초)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="class-actions-row">
+            <button id="btn-class-create" type="button" class="primary-btn">학급방 만들기</button>
+            <button id="btn-class-create-demo" type="button" class="coop-btn">로컬 데모로 학급방 미리보기</button>
+          </div>
+        </div>
+
+        <!-- Student join form -->
+        <div id="class-panel-student" class="class-panel hidden">
+          <div class="class-join-row">
+            <label class="field-group" for="class-join-code">
+              <span>6자리 방 코드</span>
+              <input id="class-join-code" type="text" maxlength="6" placeholder="예: K7M4P9" autocomplete="off" />
+            </label>
+            <label class="field-group" for="class-join-nick">
+              <span>내 닉네임</span>
+              <input id="class-join-nick" type="text" maxlength="12" placeholder="예: 민수" />
+            </label>
+            <button id="btn-class-lookup" type="button" class="accent-btn compact-btn join-lookup-btn">방 찾기</button>
+          </div>
+
+          <div id="class-join-group-step" class="join-group-step hidden">
+            <span class="join-step-label">참여할 모둠 선택</span>
+            <div id="class-join-group-grid" class="join-group-grid"></div>
+            <div class="class-actions-row">
+              <button id="btn-class-join" type="button" class="primary-btn" disabled>대기실 입장</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Waiting Lobby -->
+        <div id="class-panel-lobby" class="class-panel hidden">
+          <div class="lobby-banner">
+            <div>
+              <span class="lobby-code-label">방 코드</span>
+              <strong id="lobby-room-code" class="lobby-room-code">------</strong>
+              <span id="lobby-mode-chip" class="chip">Firebase 실시간</span>
+            </div>
+            <div class="lobby-banner-actions">
+              <button id="btn-show-qr" type="button" class="accent-btn compact-btn">QR 코드 크게 보기</button>
+              <button id="btn-copy-join-link" type="button" class="studio-tool-btn">입장 링크 복사</button>
+            </div>
+          </div>
+          <p id="lobby-meta-desc" class="lobby-meta-desc"></p>
+          <div id="lobby-groups-grid" class="lobby-groups-grid"></div>
+          <div class="class-actions-row">
+            <button id="btn-class-start-game" type="button" class="primary-btn">전체 게임 시작</button>
+            <button id="btn-lobby-leave" type="button" class="secondary-btn compact-btn">방 나가기</button>
+          </div>
+        </div>
+
+        <footer class="studio-footer">
+          <div id="class-status" class="class-status tone-muted" role="status" aria-live="polite">
+            모둠 학급방을 만들거나 6자리 코드로 입장하세요.
+          </div>
+        </footer>
+      </div>
+    </section>
+
+    <!-- Projector-Friendly Large QR Code Modal -->
+    <section id="qrModal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="qr-title">
+      <div class="modal-card qr-card">
+        <div class="modal-header">
+          <h2 id="qr-title">학생 입장 QR 코드</h2>
+          <button id="btn-qr-close" type="button" class="primary-btn compact-btn">닫기</button>
+        </div>
+        <div id="qr-svg-wrap" class="qr-svg-wrap" aria-label="입장 QR 코드"></div>
+        <div class="qr-code-box">
+          <span>방 코드</span>
+          <strong id="qr-code-text">------</strong>
+        </div>
+        <p id="qr-url-text" class="qr-url-text"></p>
+        <button id="btn-qr-copy" type="button" class="accent-btn compact-btn">입장 링크 복사</button>
+      </div>
+    </section>
+
+    <!-- Teacher Real-Time Monitor Overlay -->
+    <section id="teacherMonitorOverlay" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="monitor-title">
+      <div class="modal-card monitor-card">
+        <header class="monitor-header">
+          <div class="monitor-title-wrap">
+            <h2 id="monitor-title">교사 실시간 모니터</h2>
+            <span class="chip">방 코드 <strong id="mon-room-code">------</strong></span>
+            <span id="mon-status-badge" class="chip chip-ok">진행 중</span>
+            <span id="mon-rush-badge" class="chip chip-mode hidden">러시타임 ×1.5</span>
+          </div>
+          <div class="monitor-controls">
+            <strong id="mon-timer" class="mon-timer">03:00</strong>
+            <button id="btn-mon-qr" type="button" class="studio-tool-btn">QR 보기</button>
+            <button id="btn-mon-csv" type="button" class="coop-btn compact-btn">학생별 결과 CSV 다운로드</button>
+            <button id="btn-mon-end" type="button" class="danger-btn compact-btn">조기 종료</button>
+            <button id="btn-mon-restart" type="button" class="primary-btn compact-btn hidden">다시 시작</button>
+            <button id="btn-mon-leave" type="button" class="secondary-btn compact-btn">방 나가기</button>
+          </div>
+        </header>
+
+        <div id="mon-groups-grid" class="mon-groups-grid"></div>
+
+        <h3 class="section-subtitle">학생별 정답률 · 참여도</h3>
+        <div class="mon-table-wrap">
+          <table class="mon-table">
+            <thead>
+              <tr>
+                <th>모둠</th>
+                <th>닉네임</th>
+                <th>퀴즈 (시도/정답)</th>
+                <th>정답률</th>
+                <th>참여 액션</th>
+                <th>기여 내역</th>
+              </tr>
+            </thead>
+            <tbody id="mon-students-body"></tbody>
+          </table>
         </div>
       </div>
     </section>
