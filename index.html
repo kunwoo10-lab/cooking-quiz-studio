@@ -13,10 +13,42 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Jua&family=Noto+Sans+KR:wght@500;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./style.css" />
+  <script>
+    (function checkAppVersion() {
+      if (typeof fetch !== 'function') return;
+      fetch('./version.json?t=' + Date.now(), { cache: 'no-store' })
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (data) {
+          if (!data || !data.version) return;
+          var key = 'cqs_app_version';
+          var guard = 'cqs_version_reloaded';
+          var latest = String(data.version);
+          var prev = null;
+          try { prev = localStorage.getItem(key); } catch (e) { return; }
+          if (!prev) {
+            try { localStorage.setItem(key, latest); } catch (e) {}
+            return;
+          }
+          if (prev !== latest) {
+            try {
+              localStorage.setItem(key, latest);
+              if (sessionStorage.getItem(guard) === latest) return;
+              sessionStorage.setItem(guard, latest);
+            } catch (e) { return; }
+            var url = new URL(window.location.href);
+            url.searchParams.set('v', latest);
+            window.location.replace(url.toString());
+          }
+        })
+        .catch(function () {});
+    })();
+  </script>
 </head>
 <body data-input-mode="keyboard" data-phase="title">
   <main id="app">
-    <canvas id="game-canvas" aria-label="쿠킹 퀴즈 스튜디오 주방 화면"></canvas>
+    <canvas id="game-canvas" class="stage-canvas hidden" aria-label="쿠킹 퀴즈 스튜디오 2D 주방 화면"></canvas>
+    <canvas id="game-canvas-3d" class="stage-canvas" aria-label="쿠킹 퀴즈 스튜디오 3D 주방 화면"></canvas>
+    <div id="fx-layer" aria-hidden="true"></div>
 
     <!-- Portrait rotation hint for tablets -->
     <div id="rotate-hint" role="status" aria-live="polite">
@@ -109,7 +141,7 @@
     <!-- Title Screen -->
     <section id="title-screen" class="overlay-screen" role="dialog" aria-labelledby="title-heading">
       <div class="title-card">
-        <div class="brand-tag">STEP 2 · 범용 퀴즈 &amp; 문제 스튜디오</div>
+        <div class="brand-tag">STEP 3 · 3D 쿼터뷰 주방 &amp; 범용 퀴즈</div>
         <h1 id="title-heading">쿠킹 퀴즈 스튜디오</h1>
         <p class="title-desc">
           재료를 손질하고 요리해 서빙하세요.<br />
@@ -218,7 +250,40 @@
 
         <div id="settings-panel-main" class="settings-panel">
           <div class="settings-controls">
-            <div class="setting-row">
+            <div id="perf-status-bar" class="perf-status-bar" aria-live="polite">
+              <span>실시간 성능 모니터</span>
+              <div class="perf-pills">
+                <span id="perf-mode" class="perf-pill perf-pill-mode">3D (자동)</span>
+                <span id="perf-fps" class="perf-pill">-- FPS</span>
+              </div>
+            </div>
+
+            <div class="settings-split-row">
+              <div class="setting-row compact-row">
+                <div>
+                  <strong>화면 보기 (3D / 2D)</strong>
+                  <span class="setting-desc">WebGL 오류 시 2D 자동 폴백</span>
+                </div>
+                <div class="segmented" role="group" aria-label="화면 보기 모드">
+                  <button id="render-mode-3d" type="button" class="seg-btn" data-render="3d">3D</button>
+                  <button id="render-mode-2d" type="button" class="seg-btn" data-render="2d">2D</button>
+                </div>
+              </div>
+
+              <div class="setting-row compact-row">
+                <div>
+                  <strong>3D 품질</strong>
+                  <span class="setting-desc">태블릿 자동 저사양</span>
+                </div>
+                <div class="segmented" role="group" aria-label="3D 품질">
+                  <button id="render-quality-auto" type="button" class="seg-btn" data-quality="auto">자동</button>
+                  <button id="render-quality-low" type="button" class="seg-btn" data-quality="low">저사양</button>
+                  <button id="render-quality-high" type="button" class="seg-btn" data-quality="high">고화질</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setting-row compact-row">
               <div>
                 <strong>퀴즈 출제 시점</strong>
                 <span class="setting-desc">언제 문제를 풀지 선택합니다</span>
@@ -230,7 +295,7 @@
               </div>
             </div>
 
-            <div class="setting-row">
+            <div class="setting-row compact-row">
               <div>
                 <strong>현재 문제 세트</strong>
                 <span id="settings-active-set-desc" class="setting-desc">기본 샘플 (10문항)</span>

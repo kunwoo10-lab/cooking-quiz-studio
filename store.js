@@ -73,6 +73,8 @@ const DEFAULT_SETTINGS = {
   chopTaps: DIFFICULTY_PRESETS.normal.chopTaps,
   cookTime: DIFFICULTY_PRESETS.normal.cookTime,
   burnGrace: DIFFICULTY_PRESETS.normal.burnGrace,
+  renderMode: '3d', // '3d' | '2d'
+  renderQuality: 'auto', // 'auto' | 'low' | 'high'
 };
 
 function safeReadStorage(key, fallback) {
@@ -134,6 +136,8 @@ function sanitizeSettings(raw = {}) {
     chopTaps,
     cookTime,
     burnGrace,
+    renderMode: ['3d', '2d'].includes(raw.renderMode) ? raw.renderMode : DEFAULT_SETTINGS.renderMode,
+    renderQuality: ['auto', 'low', 'high'].includes(raw.renderQuality) ? raw.renderQuality : DEFAULT_SETTINGS.renderQuality,
   };
 }
 
@@ -1113,6 +1117,12 @@ export function createLocalStore(options = {}) {
         }
         if (['order', 'serve', 'both'].includes(payload.quizTrigger)) {
           next.quizTrigger = payload.quizTrigger;
+        }
+        if (['3d', '2d'].includes(payload.renderMode)) {
+          next.renderMode = payload.renderMode;
+        }
+        if (['auto', 'low', 'high'].includes(payload.renderQuality)) {
+          next.renderQuality = payload.renderQuality;
         }
         if (payload.difficultyPreset && DIFFICULTY_PRESETS[payload.difficultyPreset]) {
           const preset = DIFFICULTY_PRESETS[payload.difficultyPreset];
