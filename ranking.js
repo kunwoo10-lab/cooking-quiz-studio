@@ -44,15 +44,19 @@ function toSafeInt(value, min = 0, max = 999999) {
 
 function withTimeout(promise, timeoutMs) {
   if (!timeoutMs || timeoutMs <= 0) return promise;
-  let timer = null;
-  return Promise.race([
-    promise.finally(() => {
-      if (timer) clearTimeout(timer);
-    }),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
-    }),
-  ]);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+    Promise.resolve(promise).then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
 export function resolveRankingUnit(activeUnitIds, fallbackLabel = '') {
@@ -207,7 +211,7 @@ function mergeById(primary, extra) {
 export function createRankingService({
   config = FIREBASE_CONFIG,
   backend = null,
-  timeoutMs = 3500,
+  timeoutMs = 5000,
 } = {}) {
   let appMod = null;
   let authMod = null;
@@ -318,7 +322,10 @@ export function createRankingService({
     };
   }
 
-  async function listEntries({ filter = 'all', limit = RANKING_LIMIT } = {}) {
+  async function listEntries({ filter = 'all', limit = RANKING_LIMIT, forceRetry = false } = {}) {
+    if (forceRetry) {
+      firebaseSkipUntil = 0;
+    }
     if (backend) {
       try {
         const b = await withTimeout(ensureInjectedBackend(), timeoutMs);
@@ -495,6 +502,7 @@ export function createRankingModalController({
   let currentFilter = 'all';
   let loadedEntries = [];
   let loadSeq = 0;
+  let actionBusy = false;
 
   function setStatus(text, tone = 'muted') {
     if (!statusEl) return;
@@ -588,15 +596,28 @@ export function createRankingModalController({
         delBtn.textContent = '삭제';
         delBtn.setAttribute('aria-label', `${entry.teamName} 기록 삭제`);
         delBtn.addEventListener('click', async () => {
+          if (actionBusy) return;
           if (typeof window !== 'undefined' && !window.confirm(`'${entry.teamName}' (${entry.score.toLocaleString()}점) 기록을 삭제할까요?`)) {
             return;
           }
-          const res = await service.deleteEntry(entry.id);
-          if (res.ok) {
-            if (showNotice) showNotice(`'${entry.teamName}' 기록을 삭제했습니다.`, 'info');
-            await refresh();
-          } else {
-            setStatus(res.error || '삭제에 실패했습니다.', 'danger');
+          actionBusy = true;
+          delBtn.disabled = true;
+          try {
+            const res = await service.deleteEntry(entry.id);
+            if (res.ok) {
+              if (showNotice) {
+                const msg = res.fallback
+                  ? `'${entry.teamName}' 기록을 이 기기에서만 삭제했습니다 (오프라인 폴백).`
+                  : `'${entry.teamName}' 기록을 삭제했습니다.`;
+                showNotice(msg, 'info');
+              }
+              await refresh();
+            } else {
+              delBtn.disabled = false;
+              setStatus(res.error || '삭제에 실패했습니다.', 'danger');
+            }
+          } finally {
+            actionBusy = false;
           }
         });
         row.appendChild(delBtn);
@@ -606,12 +627,12 @@ export function createRankingModalController({
     });
   }
 
-  async function refresh() {
+  async function refresh({ forceRetry = false } = {}) {
     const seq = ++loadSeq;
     syncFilterTabs();
     syncAdminVisibility();
     setStatus('랭킹을 불러오는 중...', 'info');
-    const res = await service.listEntries({ filter: currentFilter, limit: RANKING_LIMIT });
+    const res = await service.listEntries({ filter: currentFilter, limit: RANKING_LIMIT, forceRetry });
     if (seq !== loadSeq) return;
     loadedEntries = res.entries || [];
 
@@ -649,7 +670,7 @@ export function createRankingModalController({
     const wasOpen = openState;
     openState = false;
     modal.classList.add('hidden');
-    if (onLockAdmin) onLockAdmin();
+    if (wasOpen && onLockAdmin) onLockAdmin();
     if (wasOpen && onClose) onClose();
   }
 
@@ -675,21 +696,34 @@ export function createRankingModalController({
 
   if (btnClearAll) {
     btnClearAll.addEventListener('click', async () => {
+      if (actionBusy) return;
       if (typeof window !== 'undefined' && !window.confirm('모든 팀 랭킹 기록을 초기화할까요? 이 작업은 되돌릴 수 없습니다.')) {
         return;
       }
-      const res = await service.clearAll();
-      if (res.ok) {
-        if (showNotice) showNotice('전체 랭킹을 초기화했습니다.', 'info');
-        await refresh();
-      } else {
-        setStatus(res.error || '초기화에 실패했습니다.', 'danger');
+      actionBusy = true;
+      btnClearAll.disabled = true;
+      try {
+        const res = await service.clearAll();
+        if (res.ok) {
+          if (showNotice) {
+            const msg = res.fallback
+              ? '이 기기의 랭킹만 초기화했습니다 (오프라인 폴백).'
+              : '전체 랭킹을 초기화했습니다.';
+            showNotice(msg, 'info');
+          }
+          await refresh();
+        } else {
+          setStatus(res.error || '초기화에 실패했습니다.', 'danger');
+        }
+      } finally {
+        btnClearAll.disabled = false;
+        actionBusy = false;
       }
     });
   }
 
   if (btnRefresh) {
-    btnRefresh.addEventListener('click', () => refresh());
+    btnRefresh.addEventListener('click', () => refresh({ forceRetry: true }));
   }
 
   if (btnClose) {

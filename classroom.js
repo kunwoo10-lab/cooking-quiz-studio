@@ -167,6 +167,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   let lastRankSnap = null;
   let renderedRankKey = '';
   const registeredGroupKeys = new Set();
+  const inFlightGroupKeys = new Set();
   const monRankDrafts = new Map();
   let rankBatchBusy = false;
   const demoSharedRoot = { data: {}, watchers: new Set(), connWatchers: new Set(), connected: true, uidSeq: 0 };
@@ -562,6 +563,12 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     const roundKey = getRankRoundKey(snap);
     const items = buildGroupRankEntries(snap);
     if (!force && renderedRankKey === roundKey) {
+      for (const it of items) {
+        const statsEl = monRankList.querySelector(`[data-draft-key="${it.draftKey}"]`);
+        if (statsEl) {
+          statsEl.textContent = `${it.score.toLocaleString()}점 · 요리 ${it.dishes} · 퀴즈 ${it.quizCorrect}/${it.quizTotal}`;
+        }
+      }
       syncRankAllButton(items);
       return;
     }
@@ -611,6 +618,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
 
       const stats = document.createElement('span');
       stats.className = 'mon-rank-stats';
+      stats.dataset.draftKey = item.draftKey;
       stats.textContent = `${item.score.toLocaleString()}점 · 요리 ${item.dishes} · 퀴즈 ${item.quizCorrect}/${item.quizTotal}`;
 
       const btn = document.createElement('button');
@@ -621,24 +629,38 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       teamInput.disabled = done;
       memInput.disabled = done;
       btn.addEventListener('click', async () => {
-        if (!rankingService || registeredGroupKeys.has(item.draftKey)) return;
-        const payload = toRankPayload({ ...item, teamName: teamInput.value, members: memInput.value });
+        if (!rankingService || rankBatchBusy || registeredGroupKeys.has(item.draftKey) || inFlightGroupKeys.has(item.draftKey)) return;
+        const latest = (lastRankSnap ? buildGroupRankEntries(lastRankSnap).find((x) => x.draftKey === item.draftKey) : null) || item;
+        const payload = toRankPayload({ ...latest, teamName: teamInput.value, members: memInput.value });
         if (!payload.teamName) {
           setMonRankStatus('팀명을 입력해 주세요.', 'warn');
           teamInput.focus();
           return;
         }
+        const activeRoundKey = roundKey;
+        inFlightGroupKeys.add(item.draftKey);
         btn.disabled = true;
         btn.textContent = '등록 중...';
-        const res = await rankingService.saveEntry(payload);
-        if (res.ok) {
-          registeredGroupKeys.add(item.draftKey);
-          setMonRankStatus(`'${payload.teamName}' 랭킹 등록 완료 (${storageMsg(res)})`, 'ok');
-          if (lastRankSnap) renderMonitorRanking(lastRankSnap, true);
-        } else {
-          btn.disabled = false;
-          btn.textContent = '등록';
-          setMonRankStatus(res.error || '등록에 실패했습니다.', 'danger');
+        try {
+          const res = await rankingService.saveEntry(payload);
+          if (!lastRankSnap || getRankRoundKey(lastRankSnap) !== activeRoundKey) return;
+          if (res.ok) {
+            registeredGroupKeys.add(item.draftKey);
+            setMonRankStatus(`'${payload.teamName}' 랭킹 등록 완료 (${storageMsg(res)})`, 'ok');
+            renderMonitorRanking(lastRankSnap, true);
+          } else {
+            btn.disabled = false;
+            btn.textContent = '등록';
+            setMonRankStatus(res.error || '등록에 실패했습니다.', 'danger');
+          }
+        } catch {
+          if (lastRankSnap && getRankRoundKey(lastRankSnap) === activeRoundKey) {
+            btn.disabled = false;
+            btn.textContent = '등록';
+            setMonRankStatus('등록 중 오류가 발생했습니다.', 'danger');
+          }
+        } finally {
+          inFlightGroupKeys.delete(item.draftKey);
         }
       });
 
@@ -651,11 +673,13 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
 
   if (btnMonRankAll) {
     btnMonRankAll.addEventListener('click', async () => {
-      if (!rankingService || !lastRankSnap) return;
-      const items = buildGroupRankEntries(lastRankSnap).filter((it) => !registeredGroupKeys.has(it.draftKey));
+      if (rankBatchBusy || !rankingService || !lastRankSnap) return;
+      const activeRoundKey = getRankRoundKey(lastRankSnap);
+      const items = buildGroupRankEntries(lastRankSnap)
+        .filter((it) => !registeredGroupKeys.has(it.draftKey) && !inFlightGroupKeys.has(it.draftKey));
       const valid = items.filter((it) => String(it.teamName || '').trim());
       if (valid.length === 0) {
-        setMonRankStatus(items.length === 0 ? '이미 모든 모둠을 등록했습니다.' : '팀명을 입력해 주세요.', 'warn');
+        setMonRankStatus(items.length === 0 ? '이미 모든 모둠을 등록했거나 등록 중입니다.' : '팀명을 입력해 주세요.', 'warn');
         return;
       }
       btnMonRankAll.disabled = true;
@@ -663,15 +687,29 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       rankBatchBusy = true;
       let okCount = 0;
       let lastRes = null;
-      for (const it of valid) {
-        const res = await rankingService.saveEntry(toRankPayload(it));
-        if (res.ok) {
-          registeredGroupKeys.add(it.draftKey);
-          okCount += 1;
-          lastRes = res;
+      try {
+        for (const it of valid) {
+          if (!lastRankSnap || getRankRoundKey(lastRankSnap) !== activeRoundKey) break;
+          if (registeredGroupKeys.has(it.draftKey) || inFlightGroupKeys.has(it.draftKey)) continue;
+          const latest = buildGroupRankEntries(lastRankSnap).find((x) => x.draftKey === it.draftKey) || it;
+          const payload = toRankPayload(latest);
+          if (!payload.teamName) continue;
+          inFlightGroupKeys.add(it.draftKey);
+          try {
+            const res = await rankingService.saveEntry(payload);
+            if (res.ok) {
+              registeredGroupKeys.add(it.draftKey);
+              okCount += 1;
+              lastRes = res;
+            }
+          } finally {
+            inFlightGroupKeys.delete(it.draftKey);
+          }
         }
+      } finally {
+        rankBatchBusy = false;
       }
-      rankBatchBusy = false;
+      if (!lastRankSnap || getRankRoundKey(lastRankSnap) !== activeRoundKey) return;
       const skipped = items.length - valid.length;
       setMonRankStatus(
         okCount > 0
@@ -910,6 +948,8 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     lastRankSnap = null;
     renderedRankKey = '';
     registeredGroupKeys.clear();
+    inFlightGroupKeys.clear();
+    rankBatchBusy = false;
     monRankDrafts.clear();
     if (monRankingSection) monRankingSection.classList.add('hidden');
     if (monRankList) monRankList.innerHTML = '';

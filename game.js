@@ -200,26 +200,31 @@ function updateActiveSetLabels() {
   if (settingsActiveSetDesc) settingsActiveSetDesc.textContent = `출제 단원: ${label}`;
 }
 
-// Temporary local toast fallback when a shared URL imports on the title screen
+// Floating top notice toast (renders above modals/overlays in every phase)
 let externalNoticeTimer = null;
 function showNotice(text, tone = 'info') {
-  toastBanner.className = `tone-${tone}`;
-  toastBanner.textContent = text;
-  if (store.getState().phase === 'title') {
-    if (titleActiveSetName) {
-      updateActiveSetLabels();
-    }
-    const existing = document.getElementById('share-import-toast');
-    if (existing) existing.remove();
-    const banner = document.createElement('div');
-    banner.id = 'share-import-toast';
-    banner.className = `tone-${tone}`;
-    banner.textContent = text;
-    banner.style.cssText = 'position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:80;padding:10px 18px;border-radius:999px;font-size:13px;font-weight:800;color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.22);background:' + (tone === 'danger' ? '#B6302A' : '#287547') + ';';
-    document.body.appendChild(banner);
-    if (externalNoticeTimer) clearTimeout(externalNoticeTimer);
-    externalNoticeTimer = setTimeout(() => banner.remove(), 4200);
+  if (store.getState().phase === 'title' && titleActiveSetName) {
+    updateActiveSetLabels();
   }
+  const existing = document.getElementById('share-import-toast');
+  if (existing) existing.remove();
+  const bg = tone === 'danger'
+    ? '#B6302A'
+    : tone === 'warn'
+      ? '#C47D18'
+      : tone === 'info'
+        ? '#2A6F9E'
+        : '#287547';
+  const banner = document.createElement('div');
+  banner.id = 'share-import-toast';
+  banner.className = `tone-${tone}`;
+  banner.setAttribute('role', 'status');
+  banner.setAttribute('aria-live', 'polite');
+  banner.textContent = text;
+  banner.style.cssText = 'position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:80;padding:10px 18px;border-radius:999px;font-size:13px;font-weight:800;color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.22);pointer-events:none;background:' + bg + ';';
+  document.body.appendChild(banner);
+  if (externalNoticeTimer) clearTimeout(externalNoticeTimer);
+  externalNoticeTimer = setTimeout(() => banner.remove(), 3600);
 }
 
 let admin = null;
@@ -728,6 +733,7 @@ let soloRoundSeq = 0;
 let lastPreparedGameOverKey = null;
 const submittedGameOverKeys = new Set();
 let gameoverRankBusy = false;
+let gameoverSubmitSeq = 0;
 
 function getGameOverRoundKey(state) {
   const meta = store.getMeta?.() || {};
@@ -827,6 +833,7 @@ async function submitGameOverRanking() {
     mode: coop ? 'coop' : 'solo',
     createdAt: Date.now(),
   };
+  const seq = ++gameoverSubmitSeq;
   gameoverRankBusy = true;
   if (btnGameoverRankSubmit) {
     btnGameoverRankSubmit.disabled = true;
@@ -834,8 +841,9 @@ async function submitGameOverRanking() {
   }
   setGameoverRankStatus('랭킹을 저장하는 중...', 'info');
   const res = await rankingService.saveEntry(entry);
-  gameoverRankBusy = false;
-  if (getGameOverRoundKey(store.getState()) !== key) return;
+  if (seq === gameoverSubmitSeq) gameoverRankBusy = false;
+  const latestState = store.getState();
+  if (seq !== gameoverSubmitSeq || latestState.phase !== 'gameover' || getGameOverRoundKey(latestState) !== key) return;
   if (res.ok) {
     submittedGameOverKeys.add(key);
     setGameoverRankLocked(true);
@@ -968,6 +976,7 @@ function openAdminFromUi() {
   }
   resetAllInputs();
   studio.close();
+  rankingModal?.close?.();
   if (settingsOpen) {
     settingsOpen = false;
     syncSettingsModal(store.getState());
@@ -1134,6 +1143,7 @@ btnExitConfirm.addEventListener('click', () => {
 
 btnRestart.addEventListener('click', () => {
   ensureAudio();
+  rankingModal?.close?.();
   if (store.getMeta?.().adapter === 'cloudStore') {
     showNotice('선생님이 다음 라운드를 시작하면 자동으로 다시 시작됩니다!', 'info');
     return;
@@ -1166,6 +1176,7 @@ for (const inputEl of [gameoverRankTeam, gameoverRankMembers]) {
 }
 
 btnToTitle.addEventListener('click', () => {
+  rankingModal?.close?.();
   if (store.getMeta?.().adapter === 'cloudStore') {
     classroom.leaveActiveRoom();
   } else {

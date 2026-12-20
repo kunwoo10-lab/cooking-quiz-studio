@@ -1934,9 +1934,11 @@ export function createCloudStore(options = {}) {
     const startAt = Number(roomMeta?.startAt) || 0;
     const endAt = Number(roomMeta?.endAt) || 0;
     const countdownMs = roomMeta?.status === 'playing' && startAt > now ? startAt - now : 0;
-    const timeLeftSec = roomMeta?.status === 'playing' && endAt > 0
-      ? Math.max(0, (endAt - Math.max(now, startAt)) / 1000)
-      : Number(roomMeta?.durationSec) || ROUND_DURATION;
+    const timeLeftSec = roomMeta?.status === 'finished'
+      ? 0
+      : (roomMeta?.status === 'playing' && endAt > 0
+        ? Math.max(0, (endAt - Math.max(now, startAt)) / 1000)
+        : Number(roomMeta?.durationSec) || ROUND_DURATION);
 
     return {
       backendType: backend.type,
@@ -2043,6 +2045,10 @@ export function createCloudStore(options = {}) {
         state.isRushTime = false;
         state.activeQuiz = null;
         state.timeLeft = Number(roomMeta.durationSec) || ROUND_DURATION;
+        state.quizStats = { asked: 0, correct: 0, firstTryCorrect: 0, wrongAttempts: 0 };
+        state.usedQuizIds = [];
+        state.washedCount = 0;
+        pendingStatsPatch = { interactions: 0, served: 0, washed: 0 };
         // Snap local player to synchronized spawn
         const p = roomGroups?.[myGroupId]?.players?.[localUid];
         if (p && state.players[localUid]) {
@@ -2054,6 +2060,7 @@ export function createCloudStore(options = {}) {
       if (state.phase !== 'gameover') {
         state.phase = 'gameover';
         state.activeQuiz = null;
+        flushMemberStats();
         if (!lastGameOverEmitted) {
           lastGameOverEmitted = true;
           emit({ type: 'gameover', score: state.score });

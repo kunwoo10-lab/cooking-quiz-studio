@@ -3014,6 +3014,11 @@ body[data-input-mode="touch"][data-phase="playing"] #touch-controls {
   margin-bottom: 10px;
 }
 
+.gameover-card .summary-item strong {
+  font-size: 16px;
+  white-space: nowrap;
+}
+
 .gameover-ranking-box {
   background: #F4E8D6;
   border: 1.5px solid rgba(217, 146, 24, 0.35);

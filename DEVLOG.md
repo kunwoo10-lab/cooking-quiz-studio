@@ -1,5 +1,23 @@
 # DEVLOG — Cooking Quiz Studio (쿠킹 퀴즈 스튜디오)
 
+## v4.2.1 업데이트 — 전체 코드 버그·동시성·UX 점검 및 수정 (`main`)
+
+- **수정 내용**:
+  - `ranking.js`: `withTimeout` 타임아웃 이후 늦은 reject가 `unhandledrejection`으로 새지 않도록 명시적 `Promise` 래퍼로 교체, 기본 타임아웃 `3500ms → 5000ms` 상향(교내 Wi-Fi 콜드 로드 대비), 수동 `새로고침` 클릭 시 `forceRetry: true`로 20초 쿨다운 우회, 삭제/전체 초기화 더블탭 방지(`actionBusy`) 및 오프라인 폴백 안내 문구 구분, 닫힌 모달을 다시 닫을 때 관리자 잠금 상태가 불필요하게 해제되지 않도록 `wasOpen` 가드 추가.
+  - `classroom.js`: 교사 모니터 개별 등록/일괄 등록 경합 방지(`inFlightGroupKeys` Set + `try/finally`), 라운드 전환 중 비동기 저장 완료 시 UI 오염 차단(`activeRoundKey` 검증), 등록 직전 최신 스냅샷(`lastRankSnap`) 통계 재조회 및 기존 행 `.mon-rank-stats` 제자리 갱신(교사 입력 드래프트 유지), 퇴장 시 `inFlightGroupKeys`/`rankBatchBusy` 초기화.
+  - `store.js`: `getRoomSnapshot()`에서 라운드 종료(`status === 'finished'`) 시 `timeLeftSec`을 `0`으로 반환해 `조기 종료` 후 모니터 타이머가 `03:00`으로 튀던 버그 수정, 학생 기기 새 라운드 진입 시 `quizStats`/`usedQuizIds`/`washedCount`/`pendingStatsPatch` 초기화 및 종료 시 `flushMemberStats()` 즉시 호출.
+  - `game.js`: `showNotice()`가 모든 화면에서 모달 위 최상단 플로팅 토스트(`z-index: 80`)로 표시되도록 개선, `submitGameOverRanking()` 시퀀스 가드(`gameoverSubmitSeq`)로 늦은 응답의 상태 덮어쓰기 차단, `openAdminFromUi`/`btnRestart`/`btnToTitle`에 `rankingModal?.close?.()` 방어 호출 추가.
+  - `style.css`: `.gameover-card .summary-item strong`에 `font-size: 16px; white-space: nowrap;` 적용해 `0문항 (0회 첫시도)` 줄바꿈(`도)`) 해결.
+  - `FIREBASE_SETUP.md`: `rankings/$entryId/.validate` 보안 규칙에 `teamName` 비어있지 않음(`length > 0`) 및 선택 필드 `members` 타입·길이(`<= 40`) 검증 추가.
+  - `version.json`: `4.2.1`로 갱신.
+- **검증 결과**:
+  - `node --check`(JS 모듈 12개) + `FIREBASE_SETUP.md` JSON 규칙 + `version.json` 유효성 통과.
+  - `rank_test.mjs`: 39/39 통과 (`withTimeout` 늦은 reject `unhandledRejection` 0건, `forceRetry`, `cloudStore` 종료 시 `timeLeftSec === 0` 및 2라운드 학생 `quizStats`/`usedQuizIds` 초기화 포함).
+  - `dom_test.mjs`: 전 항목 통과 (`ERRORS: none`).
+  - 헤드리스 Chrome(`1000×600`, `verify_chrome.py`): `FAILED_CHECKS: 0`, `PAGE_ERRORS: 0`, `CONSOLE_ERRORS: 0`, 실제 **Firebase 실시간** 저장·조회·삭제 연동 확인(임시 데모 3건 삭제 완료, `COUNT: 0`), `#mon-timer: 00:00`, `#stat-quiz` 한 줄(`16.0px`), `.gameover-card` 무스크롤(`720×507`).
+
+---
+
 ## v4.2.0 업데이트 — 팀별 랭킹 등록 & 명예의 전당 (`main`)
 
 - **목표**: 게임 종료 화면(`#gameover-modal`) 및 학급방 교사 모니터 종료 화면에서 팀 랭킹을 등록하고, 단원별 필터·메달 배지·관리자 PIN 잠금 관리 기능을 갖춘 명예의 전당(`#rankingModal`) 추가
