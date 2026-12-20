@@ -1890,7 +1890,14 @@ export function createCloudStore(options = {}) {
     ...createFreshWorld(settings, 0),
     phase: 'title',
     classroomMode: true,
+    roomQuizTitle: '',
+    roomQuizCount: 0,
   };
+
+  function syncRoomQuizInfo() {
+    state.roomQuizTitle = roomQuizSet?.title || '';
+    state.roomQuizCount = Array.isArray(roomQuizSet?.questions) ? roomQuizSet.questions.length : 0;
+  }
 
   function serverNow() {
     return Date.now() + (backend.getServerTimeOffset ? backend.getServerTimeOffset() : 0);
@@ -3139,6 +3146,7 @@ export function createCloudStore(options = {}) {
     myGroupId = null;
     roomMeta = meta;
     roomQuizSet = roomData.quizSet;
+    syncRoomQuizInfo();
     roomMembers = roomData.members;
     roomGroups = groups;
 
@@ -3147,6 +3155,7 @@ export function createCloudStore(options = {}) {
         if (!snap) return;
         roomMeta = snap.meta || null;
         roomQuizSet = snap.quizSet || null;
+        syncRoomQuizInfo();
         roomMembers = snap.members || {};
         roomGroups = snap.groups || {};
         syncPhaseFromMeta();
@@ -3265,6 +3274,7 @@ export function createCloudStore(options = {}) {
     myNickname = cleanName;
     roomMeta = res.value.meta;
     roomQuizSet = res.value.quizSet;
+    syncRoomQuizInfo();
     roomMembers = res.value.members || {};
 
     // Keep lightweight shells for all groups so students see full lobby cards & can switch groups
@@ -3320,7 +3330,11 @@ export function createCloudStore(options = {}) {
         notifyRoom();
       }),
       backend.subscribe(`rooms/${code}/quizSet`, (qSet) => {
-        if (qSet) roomQuizSet = qSet;
+        if (qSet) {
+          roomQuizSet = qSet;
+          syncRoomQuizInfo();
+          notify();
+        }
       }),
       backend.subscribe(`rooms/${code}/members`, (members) => {
         if (members) {
@@ -3366,6 +3380,21 @@ export function createCloudStore(options = {}) {
       if (room.groups) {
         for (const [gid, gObj] of Object.entries(room.groups)) {
           room.groups[gid] = buildInitialGroupState(gid, gObj.name || gid, gObj.players, presetSettings, startAt);
+        }
+      }
+      if (room.members) {
+        for (const m of Object.values(room.members)) {
+          if (m && m.role === 'student') {
+            m.stats = {
+              quizAsked: 0,
+              quizCorrect: 0,
+              quizFirstTry: 0,
+              quizWrong: 0,
+              interactions: 0,
+              served: 0,
+              washed: 0,
+            };
+          }
         }
       }
       return room;

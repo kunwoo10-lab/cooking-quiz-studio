@@ -20,6 +20,7 @@ import {
   verifyAdminPin,
   saveAdminPin,
   sanitizeUnitIds,
+  pruneMissingUnitIds,
 } from './quiz.js';
 
 export function createAdminController({
@@ -120,7 +121,7 @@ export function createAdminController({
     pinModal.classList.add('hidden');
     clearPinInput();
     setPinError('');
-    draftUnitIds = sanitizeUnitIds(getCurrentUnitIds ? getCurrentUnitIds() : SOCIAL_UNIT_IDS);
+    draftUnitIds = pruneMissingUnitIds(getCurrentUnitIds ? getCurrentUnitIds() : SOCIAL_UNIT_IDS);
     panelOpen = true;
     panelModal.classList.remove('hidden');
     renderPanel();
@@ -244,9 +245,13 @@ export function createAdminController({
         delBtn.setAttribute('aria-label', `${unit.title} 삭제`);
         delBtn.addEventListener('click', (e) => {
           e.stopPropagation();
+          const currentConfirmed = getCurrentUnitIds ? getCurrentUnitIds() : [];
           const remaining = draftUnitIds.filter((id) => id !== unit.id);
           removeCustomUnit(unit.id);
-          draftUnitIds = remaining.length > 0 ? remaining : [...SOCIAL_UNIT_IDS];
+          draftUnitIds = pruneMissingUnitIds(remaining.length > 0 ? remaining : SOCIAL_UNIT_IDS);
+          if (Array.isArray(currentConfirmed) && currentConfirmed.includes(unit.id) && onConfirmUnits) {
+            onConfirmUnits(pruneMissingUnitIds(currentConfirmed.filter((id) => id !== unit.id)));
+          }
           renderPanel();
           setStatus(`'${unit.shortLabel}' 추가 단원을 삭제했습니다.`, 'info');
         });
@@ -347,6 +352,18 @@ export function createAdminController({
 
   // Change Admin PIN
   if (btnPinSave && pinNewInput && pinConfirmInput) {
+    for (const inputEl of [pinNewInput, pinConfirmInput]) {
+      inputEl.addEventListener('input', () => {
+        inputEl.value = inputEl.value.replace(/\D/g, '').slice(0, 4);
+      });
+    }
+    pinConfirmInput.addEventListener('keydown', (e) => {
+      if (e.code === 'Enter') {
+        e.preventDefault();
+        btnPinSave.click();
+      }
+    });
+
     btnPinSave.addEventListener('click', () => {
       const nextPin = pinNewInput.value.trim();
       const confirmPin = pinConfirmInput.value.trim();

@@ -11,10 +11,16 @@
   - `admin.js`: `#adminPinModal`(숫자 키패드 + 키보드 입력, 닫힘/확정 시 즉시 재잠금)과 `#adminPanelModal`(빠른 선택 `1단원`/`2단원`/`3단원`/`1~3단원 전체(혼합)`, 복수 단원 체크리스트, 새 단원 JSON 추가/삭제, 문제 스튜디오 열기, PIN 변경, 확정 및 저장).
   - `index.html`, `style.css`, `game.js`, `version.json` (`4.1.0`): 학생 화면의 단원 배지를 읽기 전용(`🔒 출제 단원: ...`)으로 잠그고, 모든 PIN 키패드(`54px`)·단원 프리셋(`48px`)·체크 버튼(`48px`)·관리자 버튼(`48px`)을 S6 Lite 터치 기준 ≥48px로 구현.
   - **초기화 버그 수정 (`game.js`)**: `createQuizStudio`가 초기화 중 동기 호출하는 `onLibraryChange`에서 `admin` TDZ `ReferenceError`가 발생하던 문제를 `let admin = null;` 선선언 및 `admin?.refresh()` 가드로 해결.
+  - **추가 버그·엣지 케이스 점검 및 수정**:
+    - `quiz.js`: `initQuizUnits()`를 `Promise.all` 병렬 로딩으로 개선하고, 삭제된 단원/스튜디오 세트 ID가 남지 않도록 `pruneMissingUnitIds()` 추가.
+    - `admin.js`: 패널 열기 및 커스텀 단원 삭제 시 활성 ID를 즉시 정리(`pruneMissingUnitIds`), PIN 변경 입력칸 숫자 필터링 및 `Enter` 저장 지원.
+    - `store.js`: `cloudStore`의 `roomQuizTitle`/`roomQuizCount`를 학생 기기 배지에 동기화하고, 라운드 재시작(`startRoomGame`) 시 학생별 `stats` 초기화(CSV 일관성 확보).
+    - `classroom.js`: 모달 열기 시 `initQuizUnits()` 완료 후 드롭다운 자동 갱신, 방 퇴장 시 `autoEndStartAt` 초기화.
+    - `game.js` / `index.html`: 불필요한 구 스튜디오 버튼 참조 제거, 학급방 진행 중 로컬 관리자 버튼 안내 가드, `#quiz=z1.` 공유 링크 자동 활성화(`SET_ACTIVE_UNITS`), `<meta name="description">` 최신화.
 - **검증 결과**:
   - `node --check`: 전체 JS 모듈 11개 통과.
-  - Node ESM 테스트: `STEP5_ALL_CHECKS_PASSED { builtinUnits: 3, totalSocialQ: 45, u2Checked: 6, roomCode: 'JNG4BP', roomActiveUnits: [ 'social_5_2_unit3' ], version: '4.1.0' }`.
-  - 브라우저 검증(`1000×600`, `http://localhost:8769/?cachebust=1`, 콘솔 오류 **0건**): 타이틀 읽기 전용 `1~3단원 전체(혼합) (45문항)` 확인 → PIN 키패드 `54px`·오답 `9999` 차단·`1234` 해제 → 프리셋 `198×48px`·단원 카드 `383×48px` 확인 → `1단원` 확정·재잠금 및 설정창(`출제 단원: 1단원 (15문항)`) 확인 → `Q` 퀴즈(`1단원 · 고조선`, 4지선다 `388×70px`) 정상 출제.
+  - Node ESM 테스트: `STEP5_ALL_CHECKS_PASSED` + `AUDIT_FIX_ALL_CHECKS_PASSED { units: ['social_5_2_unit1', 'social_5_2_unit2', 'social_5_2_unit3'], tokenLen: 2061, roomQuizTitle: '선생님 깜짝 퀴즈', roomQuizCount: 4, resetStats: { ...0 } }`.
+  - 브라우저 검증(`1000×600`, `http://localhost:8769/?cachebust=1` & `http://localhost:8770/`, 콘솔 오류 **0건**): 타이틀 읽기 전용 `1~3단원 전체(혼합) (45문항)` 확인 → 학급방 드롭다운 6개 옵션 확인 → PIN 키패드 `54px`·오답 `9999` 차단·`1234` 해제·숫자 입력 필터(`aaaa12`→2자리)·관리자 내 스튜디오(10문항) 실행 → `1단원` 확정·재잠금 및 `Q` 퀴즈(`1단원 · 고조선`) 정상 출제.
 
 ---
 

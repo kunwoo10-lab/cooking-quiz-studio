@@ -17,6 +17,7 @@ import {
   getQuizSetForUnits,
   formatActiveUnitsBadge,
   loadActiveUnitIds,
+  pruneMissingUnitIds,
 } from './quiz.js';
 import {
   localStore,
@@ -82,7 +83,6 @@ const titleHighScore = document.getElementById('title-highscore');
 const titleActiveSetName = document.getElementById('title-active-set-name');
 const btnStart = document.getElementById('btn-start');
 const btnOpenClassroom = document.getElementById('btn-open-classroom');
-const btnOpenStudio = document.getElementById('btn-open-studio');
 const btnAdminTitle = document.getElementById('btn-admin-title');
 const btnHowTo = document.getElementById('btn-how-to');
 
@@ -124,7 +124,6 @@ const renderQualityBtns = [
   document.getElementById('render-quality-high'),
 ];
 const settingsActiveSetDesc = document.getElementById('settings-active-set-desc');
-const btnSettingsStudio = document.getElementById('btn-settings-studio');
 const btnSettingsAdmin = document.getElementById('btn-settings-admin');
 const quizTriggerBtns = [
   document.getElementById('quiz-trigger-order'),
@@ -178,7 +177,14 @@ let lastFrameTime = performance.now();
 let lastHudTick = 0;
 
 function updateActiveSetLabels() {
-  const unitIds = store.getState()?.activeUnitIds || loadActiveUnitIds();
+  const st = store.getState();
+  if (st?.classroomMode && st.roomQuizTitle) {
+    const label = `${st.roomQuizTitle} (${Number(st.roomQuizCount) || 0}문항)`;
+    if (titleActiveSetName) titleActiveSetName.textContent = label;
+    if (settingsActiveSetDesc) settingsActiveSetDesc.textContent = `출제 단원: ${label}`;
+    return;
+  }
+  const unitIds = st?.activeUnitIds || loadActiveUnitIds();
   const merged = getQuizSetForUnits(unitIds);
   const badge = formatActiveUnitsBadge(unitIds);
   const label = `${badge} (${merged.questions.length}문항)`;
@@ -213,6 +219,14 @@ let admin = null;
 // Question Studio instance (launched from Admin Panel)
 const studio = createQuizStudio({
   onLibraryChange() {
+    const curIds = store.getState()?.activeUnitIds || loadActiveUnitIds();
+    const pruned = pruneMissingUnitIds(curIds);
+    if (
+      store.getMeta?.().adapter !== 'cloudStore'
+      && (pruned.length !== curIds.length || pruned.some((id, idx) => id !== curIds[idx]))
+    ) {
+      store.dispatch({ type: 'SET_ACTIVE_UNITS', payload: { unitIds: pruned } });
+    }
     updateActiveSetLabels();
     admin?.refresh();
   },
@@ -786,6 +800,10 @@ function submitQuizChoice(index) {
 // Modal & top utility button handlers
 function openAdminFromUi() {
   ensureAudio();
+  if (store.getMeta?.().adapter === 'cloudStore') {
+    showNotice('학급방 진행 중에는 선생님이 설정한 단원이 자동 적용됩니다.', 'info');
+    return;
+  }
   resetAllInputs();
   studio.close();
   if (settingsOpen) {
@@ -818,18 +836,6 @@ if (btnOpenClassroom) {
     studio.close();
     admin.close({ notifyClose: false });
     classroom.open('teacher');
-  });
-}
-
-if (btnOpenStudio) {
-  btnOpenStudio.addEventListener('click', () => {
-    openAdminFromUi();
-  });
-}
-
-if (btnSettingsStudio) {
-  btnSettingsStudio.addEventListener('click', () => {
-    openAdminFromUi();
   });
 }
 
@@ -1236,9 +1242,15 @@ async function checkSharedQuizUrl() {
   const token = extractQuizTokenFromLocation(window.location);
   if (!token) return;
   const res = await studio.importSharedToken(token);
-  if (res.ok && window.history?.replaceState) {
-    const cleanUrl = window.location.pathname + window.location.search;
-    window.history.replaceState(null, '', cleanUrl);
+  if (res.ok && res.set?.id) {
+    if (store.getMeta?.().adapter !== 'cloudStore') {
+      store.dispatch({ type: 'SET_ACTIVE_UNITS', payload: { unitIds: [res.set.id] } });
+      updateActiveSetLabels();
+    }
+    if (window.history?.replaceState) {
+      const cleanUrl = window.location.pathname + window.location.search;
+      window.history.replaceState(null, '', cleanUrl);
+    }
   }
 }
 
@@ -1271,6 +1283,11 @@ renderRecipeGuide();
 updateActiveSetLabels();
 attachStore(localStore);
 initQuizUnits().then(() => {
+  const curIds = localStore.getState()?.activeUnitIds || loadActiveUnitIds();
+  const pruned = pruneMissingUnitIds(curIds);
+  if (pruned.length !== curIds.length || pruned.some((id, idx) => id !== curIds[idx])) {
+    localStore.dispatch({ type: 'SET_ACTIVE_UNITS', payload: { unitIds: pruned } });
+  }
   updateActiveSetLabels();
   admin.refresh();
 });

@@ -18,6 +18,7 @@ import { FIREBASE_CONFIG, isFirebaseConfigured } from './firebase-config.js';
 import {
   loadQuizLibrary,
   getActiveQuizSet,
+  initQuizUnits,
   getAllQuizUnits,
   getQuizSetForUnits,
   loadActiveUnitIds,
@@ -674,6 +675,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
 
   async function leaveActiveRoom() {
     if (uiTimer) { clearInterval(uiTimer); uiTimer = null; }
+    autoEndStartAt = 0;
     if (cloud) {
       await cloud.leaveRoom();
     }
@@ -708,6 +710,9 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   function open(defaultTab = 'teacher') {
     refreshFirebaseBanner();
     populateQuizSets();
+    initQuizUnits().then(() => {
+      if (modalOpen) populateQuizSets();
+    });
     modalOpen = true;
     modal.classList.remove('hidden');
     const snap = cloud?.getRoomSnapshot();

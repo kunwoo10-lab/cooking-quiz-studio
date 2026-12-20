@@ -738,34 +738,40 @@ export function initQuizUnits({ force = false } = {}) {
       nodeFs = await import('node:fs/promises');
     }
 
-    const loaded = [];
-    for (const item of BUILTIN_UNIT_MANIFEST) {
-      try {
-        const url = new URL(item.path, import.meta.url);
-        let rawJson = null;
-        if (isBrowserFetch) {
-          const res = await fetch(url, { cache: 'no-cache' });
-          if (res.ok) rawJson = await res.json();
-        } else if (nodeFs) {
-          const text = await nodeFs.readFile(url, 'utf8');
-          rawJson = JSON.parse(text);
-        }
-        if (rawJson && Array.isArray(rawJson.questions) && rawJson.questions.length > 0) {
-          const unit = normalizeUnit(rawJson, {
-            id: item.id,
-            shortLabel: item.shortLabel,
-            unitNumber: item.unitNumber,
-            builtIn: true,
-            custom: false,
-          });
-          if (unit.questions.length > 0) {
-            builtinUnitsMap.set(unit.id, unit);
-            loaded.push(unit);
+    const results = await Promise.all(
+      BUILTIN_UNIT_MANIFEST.map(async (item) => {
+        try {
+          const url = new URL(item.path, import.meta.url);
+          let rawJson = null;
+          if (isBrowserFetch) {
+            const res = await fetch(url, { cache: 'no-cache' });
+            if (res.ok) rawJson = await res.json();
+          } else if (nodeFs) {
+            const text = await nodeFs.readFile(url, 'utf8');
+            rawJson = JSON.parse(text);
           }
+          if (rawJson && Array.isArray(rawJson.questions) && rawJson.questions.length > 0) {
+            const unit = normalizeUnit(rawJson, {
+              id: item.id,
+              shortLabel: item.shortLabel,
+              unitNumber: item.unitNumber,
+              builtIn: true,
+              custom: false,
+            });
+            if (unit.questions.length > 0) return unit;
+          }
+        } catch {
+          // Keep app running gracefully if an optional static unit JSON fails to fetch
         }
-      } catch {
-        // Keep app running gracefully if an optional static unit JSON fails to fetch
-      }
+        return null;
+      }),
+    );
+
+    const loaded = [];
+    for (const unit of results) {
+      if (!unit) continue;
+      builtinUnitsMap.set(unit.id, unit);
+      loaded.push(unit);
     }
     return loaded;
   })();
@@ -937,6 +943,14 @@ export function sanitizeUnitIds(unitIds) {
     if (clean && !unique.includes(clean)) unique.push(clean);
   }
   return unique.length > 0 ? unique : [...DEFAULT_ACTIVE_UNIT_IDS];
+}
+
+export function pruneMissingUnitIds(unitIds) {
+  const clean = sanitizeUnitIds(unitIds);
+  if (builtinUnitsMap.size === 0) return clean;
+  const availableIds = new Set(getAllQuizUnits().map((u) => u.id));
+  const kept = clean.filter((id) => availableIds.has(id));
+  return kept.length > 0 ? kept : [...DEFAULT_ACTIVE_UNIT_IDS];
 }
 
 export function loadActiveUnitIds() {
