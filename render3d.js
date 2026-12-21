@@ -815,6 +815,77 @@ export function createRenderer3D(canvas, options = {}) {
   }
   let popupCursor = 0;
 
+  // Pre-allocated functional station labels (projected only inside resize() -> 0 per-frame cost)
+  const stationLabels = [];
+  if (fxLayer) {
+    for (let r = 0; r < WORLD_HEIGHT; r += 1) {
+      for (let c = 0; c < WORLD_WIDTH; c += 1) {
+        const def = TILE_TYPES[LAYOUT[r][c]];
+        if (!def?.shortLabel) continue;
+        const el = document.createElement('span');
+        el.className = 'fx-station-label hidden';
+        el.textContent = def.shortLabel;
+        fxLayer.appendChild(el);
+        const wp = gridToWorld(c, r);
+        stationLabels.push({
+          key: `${c},${r}`,
+          x: wp.x,
+          y: def.type === 'mixer' ? 1.56 : def.type === 'stove' ? 1.42 : 1.24,
+          z: wp.z,
+          el,
+        });
+      }
+    }
+  }
+
+  // Pooled 3D waiting customers outside the serving window (max 3 orders)
+  const CUSTOMER_SLOT_POS = [
+    { x: WORLD_WIDTH + 0.52, z: 3.1 },
+    { x: WORLD_WIDTH + 0.52, z: 4.4 },
+    { x: WORLD_WIDTH + 0.52, z: 5.7 },
+  ];
+  const customerShirtCache = new Map();
+  function getCustomerShirtMat(hex) {
+    const k = hex || '#4E82C4';
+    if (customerShirtCache.has(k)) return customerShirtCache.get(k);
+    const m = new THREE.MeshLambertMaterial({ color: k });
+    materials.push(m);
+    customerShirtCache.set(k, m);
+    return m;
+  }
+  const customerRigs = CUSTOMER_SLOT_POS.map((pos) => {
+    const root = new THREE.Group();
+    root.position.set(pos.x, 0, pos.z);
+    root.rotation.y = Math.PI; // face -X toward kitchen
+    root.visible = false;
+
+    const shadow = new THREE.Mesh(geo.blobShadow, mat.blobShadow);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.015;
+    root.add(shadow);
+
+    const body = new THREE.Group();
+    const torso = new THREE.Mesh(geo.chefTorso, getCustomerShirtMat('#4E82C4'));
+    torso.position.y = 0.28;
+    const head = new THREE.Mesh(geo.chefHead, mat.chefSkin);
+    head.position.y = 0.67;
+    const eyeL = new THREE.Mesh(geo.chefEye, mat.chefInk);
+    eyeL.position.set(0.17, 0.69, -0.07);
+    const eyeR = new THREE.Mesh(geo.chefEye, mat.chefInk);
+    eyeR.position.set(0.17, 0.69, 0.07);
+    body.add(torso, head, eyeL, eyeR);
+    root.add(body);
+    scene.add(root);
+
+    let moodEl = null;
+    if (fxLayer) {
+      moodEl = document.createElement('span');
+      moodEl.className = 'fx-cust-mood hidden';
+      fxLayer.appendChild(moodEl);
+    }
+    return { root, body, torso, moodEl, baseX: pos.x, baseZ: pos.z };
+  });
+
   function spawnPopup(wx, wy, wz, text, color = '#2E211B') {
     if (popupPool.length === 0 || !text) return;
     const pop = popupPool[popupCursor];
@@ -909,6 +980,25 @@ export function createRenderer3D(canvas, options = {}) {
         if (evt.text) spawnPopup(wx, 1.55, wz, evt.text, evt.color || '#6E4C3B');
         break;
       }
+      case 'dash': {
+        const dx = Number(evt.dx) || 0;
+        const dz = Number(evt.dy) || -1;
+        for (let i = 0; i < 6; i += 1) {
+          spawnParticle(
+            wx - dx * 0.2 + (Math.random() - 0.5) * 0.25,
+            0.25 + Math.random() * 0.25,
+            wz - dz * 0.2 + (Math.random() - 0.5) * 0.25,
+            -dx * (1.5 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.6,
+            0.4 + Math.random() * 0.4,
+            -dz * (1.5 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.6,
+            i % 2 === 0 ? 'blue' : 'cream',
+            0.34,
+            0.9,
+            0,
+          );
+        }
+        break;
+      }
       default:
         break;
     }
@@ -929,6 +1019,14 @@ export function createRenderer3D(canvas, options = {}) {
     camera.position.set(WORLD_WIDTH / 2, 14.3 * distScale, WORLD_HEIGHT / 2 + 12.1 * distScale);
     camera.lookAt(WORLD_WIDTH / 2, 0.2, WORLD_HEIGHT / 2 - 0.72);
     camera.updateProjectionMatrix();
+
+    // Project fixed station label positions once per resize (zero per-frame projection!)
+    for (const lbl of stationLabels) {
+      _projVec.set(lbl.x, lbl.y, lbl.z).project(camera);
+      const sx = (_projVec.x * 0.5 + 0.5) * viewW;
+      const sy = (-_projVec.y * 0.5 + 0.5) * viewH;
+      lbl.el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+    }
   }
 
   // === 11. Main Frame Render ===
@@ -1069,6 +1167,42 @@ export function createRenderer3D(canvas, options = {}) {
       badgePool[i].classList.add('hidden');
     }
 
+    // Toggle pre-allocated station labels (zero per-frame matrix projection)
+    const showLabels = state.settings?.showLabels !== false && state.phase === 'playing';
+    for (const lbl of stationLabels) {
+      lbl.el.classList.toggle('hidden', !showLabels);
+      if (showLabels) {
+        lbl.el.classList.toggle('targeted', lbl.key === targetKey);
+      }
+    }
+
+    // Update pooled 3D waiting customers outside the serving window
+    const orders = state.phase === 'playing' && Array.isArray(state.orders) ? state.orders : [];
+    for (let i = 0; i < customerRigs.length; i += 1) {
+      const cr = customerRigs[i];
+      const ord = orders[i];
+      if (!ord) {
+        cr.root.visible = false;
+        if (cr.moodEl) cr.moodEl.classList.add('hidden');
+        continue;
+      }
+      const stage = ord.impatienceStage || 0;
+      cr.root.visible = true;
+      cr.torso.material = getCustomerShirtMat(ord.customer?.shirtColor);
+      const speed = stage === 2 ? 18 : stage === 1 ? 10 : 3.2;
+      const hopAmp = stage === 2 ? 0.16 : stage === 1 ? 0.08 : 0.02;
+      const hop = Math.abs(Math.sin(animTime * speed + i * 1.4)) * hopAmp;
+      const shakeZ = stage === 2 ? Math.sin(animTime * 34 + i) * 0.06 : 0;
+      cr.root.position.set(cr.baseX, 0, cr.baseZ + shakeZ);
+      cr.body.position.y = hop;
+      if (cr.moodEl) {
+        cr.moodEl.textContent = stage === 2 ? '😡💢' : stage === 1 ? '😟💦' : '😊';
+        cr.moodEl.classList.toggle('mood-warn', stage === 1);
+        cr.moodEl.classList.toggle('mood-angry', stage === 2);
+        projectToScreen(cr.baseX, 1.38 + hop, cr.baseZ + shakeZ, cr.moodEl, 1);
+      }
+    }
+
     // Update chef rigs & projected multi-chef names
     const activeIds = new Set(Object.keys(state.players));
     for (const [rid, rig] of chefRigs.entries()) {
@@ -1082,18 +1216,20 @@ export function createRenderer3D(canvas, options = {}) {
       rig.root.visible = true;
       rig.root.position.set(pl.x, 0, pl.y);
       rig.collar.material = collarMaterials[pl.color] || mat.chefCollar;
-      const bob = pl.moving ? Math.abs(Math.sin(pl.walkPhase)) * 0.09 : Math.sin(animTime * 2.5) * 0.015;
+      const isDashing = (pl.dashTimer || 0) > 0;
+      const bob = isDashing ? 0.06 : (pl.moving ? Math.abs(Math.sin(pl.walkPhase)) * 0.09 : Math.sin(animTime * 2.5) * 0.015);
       rig.body.position.y = bob;
       // Local +X is forward in chef body; map (facingX, facingY) -> Three.js (x, z)
       rig.body.rotation.y = Math.atan2(-pl.facingY, pl.facingX);
+      rig.body.rotation.z = isDashing ? -0.28 : 0;
       rig.heldSlot.setItem(pl.heldItem);
 
-      if (pl.speedBuffTimer > 0) {
+      if (pl.speedBuffTimer > 0 || isDashing) {
         rig.speedRing.visible = true;
-        const pScale = 0.92 + Math.sin(animTime * 14) * 0.14;
+        const pScale = isDashing ? 1.25 + Math.sin(animTime * 30) * 0.16 : 0.92 + Math.sin(animTime * 14) * 0.14;
         rig.speedRing.scale.setScalar(pScale);
-        if (emitSteamNow && pl.moving) {
-          spawnParticle(pl.x, 0.2, pl.y, -pl.facingX * 0.5, 0.7, -pl.facingY * 0.5, Math.random() > 0.5 ? 'blue' : 'gold', 0.35, 0.7, 0);
+        if ((emitSteamNow && pl.moving) || isDashing) {
+          spawnParticle(pl.x, 0.2, pl.y, -pl.facingX * 0.5, 0.7, -pl.facingY * 0.5, isDashing || Math.random() > 0.5 ? 'blue' : 'gold', isDashing ? 0.22 : 0.35, 0.7, 0);
         }
       } else {
         rig.speedRing.visible = false;

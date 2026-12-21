@@ -78,19 +78,25 @@
           </div>
         </section>
 
-        <!-- Top-center: Timer, Rush indicator, Score -->
-        <section id="status-pill" aria-label="시간 및 점수">
-          <div class="stat-block timer-block">
-            <span class="stat-label">남은 시간</span>
-            <strong id="hud-timer">03:00</strong>
+        <!-- Top-center: Timer, Rush indicator, Score, Difficulty & Time Quiz -->
+        <div id="center-hud-stack">
+          <section id="status-pill" aria-label="시간 및 점수">
+            <div class="stat-block timer-block">
+              <span class="stat-label">남은 시간</span>
+              <strong id="hud-timer">03:00</strong>
+            </div>
+            <div class="stat-divider"></div>
+            <div class="stat-block score-block">
+              <span class="stat-label">점수</span>
+              <strong id="hud-score">0</strong>
+            </div>
+            <span id="rush-pill" class="hidden">러시 ×1.5</span>
+          </section>
+          <div id="center-sub-row">
+            <span id="difficulty-pill" class="diff-lv-1">Lv.1 영업 시작</span>
+            <button id="btn-time-quiz" type="button" class="time-quiz-btn" title="시간 연장 퀴즈 풀기 (T)">⏱️ 퀴즈 +20초</button>
           </div>
-          <div class="stat-divider"></div>
-          <div class="stat-block score-block">
-            <span class="stat-label">점수</span>
-            <strong id="hud-score">0</strong>
-          </div>
-          <span id="rush-pill" class="hidden">러시 ×1.5</span>
-        </section>
+        </div>
 
         <!-- Top-right: Strictly separated utility controls -->
         <nav id="top-utility-controls" aria-label="상단 메뉴">
@@ -120,26 +126,32 @@
         </div>
         <div id="keyboard-hints">
           <span><kbd>WASD</kbd> 이동</span>
-          <span><kbd>E</kbd> / <kbd>Space</kbd> 사용하기(연타·꾹)</span>
-          <span><kbd>Q</kbd> 주문 받기</span>
+          <span><kbd>Shift</kbd> 대시</span>
+          <span><kbd>E</kbd>/<kbd>Space</kbd> 사용</span>
+          <span><kbd>Q</kbd> 주문</span>
+          <span><kbd>T</kbd> 시간퀴즈</span>
         </div>
       </div>
 
       <!-- Tablet touch & S-Pen controls (auto-shown when touch/pen detected) -->
       <div id="touch-controls">
         <div id="joystick-zone" aria-label="이동 조이스틱 영역">
-          <div id="joystick-guide">터치·드래그로 이동</div>
+          <div id="joystick-guide">터치·드래그로<br />이동</div>
           <div id="joystick-base">
             <div id="joystick-knob"></div>
           </div>
         </div>
 
-        <!-- Bottom-right: Strictly 2 spaced buttons -->
+        <!-- Bottom-right: Ergonomic 3-button tablet thumb arc -->
         <div id="action-cluster" aria-label="조작 버튼">
           <button id="btn-order" type="button" class="action-btn action-btn-order">
             <span id="btn-order-count" class="order-count-badge">2/3</span>
             <span class="action-title">주문 받기</span>
             <span id="btn-order-sub" class="action-sub">퀴즈 +50</span>
+          </button>
+          <button id="btn-dash" type="button" class="action-btn action-btn-dash" aria-label="순간 대시">
+            <span class="action-title">⚡ 대시</span>
+            <span id="btn-dash-sub" class="action-sub">준비!</span>
           </button>
           <button id="btn-use" type="button" class="action-btn action-btn-use">
             <span class="action-title">사용하기</span>
@@ -372,8 +384,8 @@
             <div class="settings-split-row">
               <div class="setting-row compact-row">
                 <div>
-                  <strong>효과음</strong>
-                  <span class="setting-desc">도마·서빙 벨·퀴즈음</span>
+                  <strong>소리 (전체)</strong>
+                  <span class="setting-desc">배경음악 + 행동 효과음 전체</span>
                 </div>
                 <button id="toggle-sound" type="button" class="toggle-btn" aria-pressed="true">켜짐</button>
               </div>
@@ -389,6 +401,34 @@
                   <button id="touch-mode-hidden" type="button" class="seg-btn" data-mode="hidden">숨김</button>
                 </div>
               </div>
+            </div>
+
+            <div class="bgm-controls-row">
+              <div class="bgm-top-row">
+                <div>
+                  <strong>배경음악 (BGM)</strong>
+                  <span class="setting-desc">첫 터치 후 자동 재생 · 퀴즈 중 볼륨 자동 조절</span>
+                </div>
+                <button id="toggle-bgm" type="button" class="toggle-btn" aria-pressed="true">켜짐</button>
+              </div>
+              <div class="bgm-bottom-row">
+                <label class="bgm-vol-wrap" for="range-bgm-vol">
+                  <span>볼륨</span>
+                  <input id="range-bgm-vol" type="range" min="0" max="100" step="5" value="45" />
+                  <strong id="val-bgm-vol">45%</strong>
+                </label>
+                <button id="btn-bgm-upload" type="button" class="secondary-btn bgm-file-btn">다른 음악 선택</button>
+                <input id="bgm-file-input" type="file" accept="audio/*" class="hidden" />
+                <span id="bgm-file-name" class="bgm-file-name">bgm-8bit-original.mp3</span>
+              </div>
+            </div>
+
+            <div class="setting-row compact-row" style="margin-top:8px;">
+              <div>
+                <strong>재료·기구 이름표</strong>
+                <span class="setting-desc">재료 상자·조리 기구 위 이름 표시</span>
+              </div>
+              <button id="toggle-labels" type="button" class="toggle-btn" aria-pressed="true">켜짐</button>
             </div>
           </div>
         </div>

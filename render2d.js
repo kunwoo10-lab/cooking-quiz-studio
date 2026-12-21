@@ -182,6 +182,23 @@ export function createRenderer2D(canvas) {
         if (evt.text) spawnPopup(wx, wy - 0.55, evt.text, evt.color || '#3B9A62');
         break;
       }
+      case 'dash': {
+        const dx = Number(evt.dx) || 0;
+        const dy = Number(evt.dy) || -1;
+        for (let i = 0; i < 6; i += 1) {
+          spawnParticle(
+            wx - dx * 0.15 + (Math.random() - 0.5) * 0.25,
+            wy - dy * 0.15 + (Math.random() - 0.5) * 0.25,
+            -dx * (1.2 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.5,
+            -dy * (1.2 + Math.random() * 1.1) + (Math.random() - 0.5) * 0.5,
+            0.065 + Math.random() * 0.03,
+            i % 2 === 0 ? '#5ED4F8' : '#FFF4D4',
+            0.34,
+            0,
+          );
+        }
+        break;
+      }
       case 'burn': {
         for (let i = 0; i < 12; i += 1) {
           spawnParticle(
@@ -675,8 +692,8 @@ export function createRenderer2D(canvas) {
         // Inner dark recess
         drawFillRoundRect(ctx, x + s * 0.13, y + s * 0.12, s * 0.74, s * 0.62, 5, '#5E3D1E');
         drawIngredientGraphic(cx, cy - s * 0.02, s * 0.72, st.ingredientId, 'raw');
-        // Tiny label tag
-        if (meta && s >= 40) {
+        // Tiny label tag (only shown when overhead label pills are hidden)
+        if (meta && s >= 40 && state.settings?.showLabels === false) {
           drawFillRoundRect(ctx, x + s * 0.14, y + s * 0.72, s * 0.72, s * 0.22, 4, 'rgba(46,33,27,0.82)');
           ctx.fillStyle = '#FFF8EE';
           ctx.font = `700 ${Math.max(8, Math.round(s * 0.16))}px "Noto Sans KR", sans-serif`;
@@ -732,7 +749,7 @@ export function createRenderer2D(canvas) {
         ctx.lineTo(0, s * 0.14);
         ctx.stroke();
         ctx.restore();
-        if (s >= 42) {
+        if (s >= 42 && state.settings?.showLabels === false) {
           ctx.fillStyle = '#38464F';
           ctx.font = `700 ${Math.round(s * 0.15)}px "Noto Sans KR", sans-serif`;
           ctx.textAlign = 'center';
@@ -817,7 +834,7 @@ export function createRenderer2D(canvas) {
             drawPlateGraphic(cx, cy - i * 4, s * 0.68, { dirty: true, contents: [] });
           }
           drawBadge(x + s * 0.8, y + s * 0.2, st.dirtyCount, '#C83E37');
-        } else if (s >= 42) {
+        } else if (s >= 42 && state.settings?.showLabels === false) {
           ctx.fillStyle = '#5D4F41';
           ctx.font = `700 ${Math.round(s * 0.15)}px "Noto Sans KR", sans-serif`;
           ctx.textAlign = 'center';
@@ -843,7 +860,7 @@ export function createRenderer2D(canvas) {
             ctx.fill();
           }
           drawBadge(x + s * 0.8, y + s * 0.2, st.dirtyCount, '#2A87C4');
-        } else if (s >= 42) {
+        } else if (s >= 42 && state.settings?.showLabels === false) {
           ctx.fillStyle = '#E8F7FC';
           ctx.font = `700 ${Math.round(s * 0.14)}px "Noto Sans KR", sans-serif`;
           ctx.textAlign = 'center';
@@ -876,7 +893,7 @@ export function createRenderer2D(canvas) {
         drawFillRoundRect(ctx, x + s * 0.18, y + s * 0.14, s * 0.64, s * 0.58, 8, '#2C2A2C');
         // Lid bar accent
         drawFillRoundRect(ctx, x + s * 0.34, y + s * 0.38, s * 0.32, s * 0.1, 3, '#C84E43');
-        if (s >= 42) {
+        if (s >= 42 && state.settings?.showLabels === false) {
           ctx.fillStyle = '#DED9D5';
           ctx.font = `700 ${Math.round(s * 0.14)}px "Noto Sans KR", sans-serif`;
           ctx.textAlign = 'center';
@@ -929,6 +946,22 @@ export function createRenderer2D(canvas) {
       }
     }
 
+    // Crisp overhead label tag on every functional station (ingredient crates + appliances)
+    if (state.settings?.showLabels !== false && st.type !== 'counter' && st.shortLabel && s >= 34) {
+      const labelText = st.shortLabel;
+      ctx.font = `800 ${Math.max(9, Math.min(12, Math.round(s * 0.17)))}px "Noto Sans KR", sans-serif`;
+      const tw = ctx.measureText(labelText).width;
+      const bw = Math.min(s + 14, tw + 10);
+      const bh = Math.max(15, Math.round(s * 0.25));
+      const bx = cx - bw / 2;
+      const by = y + s - bh * 0.72;
+      drawFillRoundRect(ctx, bx, by, bw, bh, 6, isTargeted ? 'rgba(217, 118, 22, 0.94)' : 'rgba(42, 29, 22, 0.82)');
+      ctx.fillStyle = '#FFF9EE';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(labelText, cx, by + bh / 2 + 0.5);
+    }
+
     // Target selection corner reticle
     if (isTargeted) {
       const pad = 2;
@@ -977,6 +1010,20 @@ export function createRenderer2D(canvas) {
     ctx.ellipse(px, py + s * 0.22, s * 0.3, s * 0.14, 0, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(46, 33, 27, 0.24)';
     ctx.fill();
+
+    // Dash motion afterimage trail
+    if (player.dashTimer > 0) {
+      ctx.save();
+      for (let i = 1; i <= 2; i += 1) {
+        const tx = px - player.dashDirX * s * 0.28 * i;
+        const ty = py - player.dashDirY * s * 0.28 * i;
+        ctx.fillStyle = `rgba(94, 212, 248, ${0.38 - i * 0.12})`;
+        ctx.beginPath();
+        ctx.arc(tx, ty, s * (0.28 - i * 0.04), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
 
     // Speed buff pulsing aura ring beneath feet
     if (player.speedBuffTimer > 0) {
@@ -1173,6 +1220,70 @@ export function createRenderer2D(canvas) {
     ctx.globalAlpha = 1;
   }
 
+  function drawWaitingCustomers(state) {
+    if (state.phase !== 'playing' || !Array.isArray(state.orders) || state.orders.length === 0) return;
+    const s = tileSize;
+    const slots = [3.1, 4.4, 5.7];
+    const maxSlots = Math.min(state.orders.length, slots.length);
+    for (let i = 0; i < maxSlots; i += 1) {
+      const ord = state.orders[i];
+      const stage = ord.impatienceStage || 0;
+      const speed = stage === 2 ? 18 : stage === 1 ? 10 : 3.2;
+      const hop = Math.abs(Math.sin(animTime * speed + i * 1.4)) * s * (stage === 2 ? 0.14 : stage === 1 ? 0.07 : 0.02);
+      const shake = stage === 2 ? Math.sin(animTime * 34 + i) * s * 0.05 : 0;
+      const cx = Math.min(viewW - s * 0.45, originX + (state.width + 0.55) * s) + shake;
+      const cy = originY + slots[i] * s - hop;
+
+      // Shadow
+      ctx.beginPath();
+      ctx.ellipse(cx, originY + slots[i] * s + s * 0.22, s * 0.24, s * 0.1, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(46, 33, 27, 0.22)';
+      ctx.fill();
+
+      // Shirt body
+      ctx.beginPath();
+      ctx.arc(cx, cy + s * 0.05, s * 0.22, 0, Math.PI * 2);
+      ctx.fillStyle = ord.customer?.shirtColor || '#4E82C4';
+      ctx.fill();
+
+      // Head
+      ctx.beginPath();
+      ctx.arc(cx, cy - s * 0.1, s * 0.16, 0, Math.PI * 2);
+      ctx.fillStyle = '#F6CBA5';
+      ctx.fill();
+
+      // Mood bubble
+      const mood = stage === 2 ? '😡💢' : stage === 1 ? '😟💦' : '😊';
+      const bw = Math.max(26, s * 0.62);
+      const bh = Math.max(18, s * 0.34);
+      const bx = cx - bw / 2;
+      const by = cy - s * 0.58;
+      drawFillRoundRect(
+        ctx,
+        bx,
+        by,
+        bw,
+        bh,
+        bh / 2,
+        stage === 2 ? '#FCE4E2' : stage === 1 ? '#FFF4D8' : '#FFFFFF',
+      );
+      drawStrokeRoundRect(
+        ctx,
+        bx,
+        by,
+        bw,
+        bh,
+        bh / 2,
+        stage === 2 ? '#C83E37' : stage === 1 ? '#D6851C' : 'rgba(94,65,45,0.28)',
+        1.5,
+      );
+      ctx.font = `${Math.max(10, Math.round(s * 0.21))}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(mood, cx, by + bh / 2 + 1);
+    }
+  }
+
   function render(state, dt = 0.016) {
     animTime += dt;
     updateEffects(state, dt);
@@ -1196,6 +1307,9 @@ export function createRenderer2D(canvas) {
     for (const st of stationList) {
       drawStation(st, state, primaryPlayer);
     }
+
+    // 3.5. Waiting customers outside the serving window
+    drawWaitingCustomers(state);
 
     // 4. Chefs sorted by vertical position
     const players = Object.values(state.players).sort((a, b) => a.y - b.y);

@@ -57,19 +57,19 @@ export const TILE_TYPES = {
   P: { type: 'floor', solid: false, interactive: false, spawn: true, label: '출발 지점' },
   '#': { type: 'wall', solid: true, interactive: false, label: '벽' },
   '=': { type: 'counter', solid: true, interactive: true, label: '조리대' },
-  1: { type: 'crate', solid: true, interactive: true, ingredientId: 'tomato', label: '토마토 상자' },
-  2: { type: 'crate', solid: true, interactive: true, ingredientId: 'lettuce', label: '양상추 상자' },
-  3: { type: 'crate', solid: true, interactive: true, ingredientId: 'meat', label: '소고기 상자' },
-  4: { type: 'crate', solid: true, interactive: true, ingredientId: 'bun', label: '버거 번 상자' },
-  5: { type: 'crate', solid: true, interactive: true, ingredientId: 'berry', label: '딸기 상자' },
-  C: { type: 'chopping', solid: true, interactive: true, label: '도마' },
-  O: { type: 'stove', solid: true, interactive: true, label: '화덕' },
-  M: { type: 'mixer', solid: true, interactive: true, label: '믹서' },
-  V: { type: 'serving', solid: true, interactive: true, label: '서빙 벨' },
-  R: { type: 'return', solid: true, interactive: true, label: '반납대' },
-  W: { type: 'sink', solid: true, interactive: true, label: '싱크대' },
-  D: { type: 'plates', solid: true, interactive: true, label: '접시 선반' },
-  X: { type: 'trash', solid: true, interactive: true, label: '쓰레기통' },
+  1: { type: 'crate', solid: true, interactive: true, ingredientId: 'tomato', label: '토마토 상자', shortLabel: '🍅 토마토' },
+  2: { type: 'crate', solid: true, interactive: true, ingredientId: 'lettuce', label: '양상추 상자', shortLabel: '🥬 양상추' },
+  3: { type: 'crate', solid: true, interactive: true, ingredientId: 'meat', label: '소고기 상자', shortLabel: '🥩 소고기' },
+  4: { type: 'crate', solid: true, interactive: true, ingredientId: 'bun', label: '버거 번 상자', shortLabel: '🍞 버거 번' },
+  5: { type: 'crate', solid: true, interactive: true, ingredientId: 'berry', label: '딸기 상자', shortLabel: '🍓 딸기' },
+  C: { type: 'chopping', solid: true, interactive: true, label: '도마', shortLabel: '🔪 도마' },
+  O: { type: 'stove', solid: true, interactive: true, label: '화덕', shortLabel: '🔥 화덕' },
+  M: { type: 'mixer', solid: true, interactive: true, label: '믹서', shortLabel: '🌀 믹서' },
+  V: { type: 'serving', solid: true, interactive: true, label: '서빙 벨', shortLabel: '🔔 서빙' },
+  R: { type: 'return', solid: true, interactive: true, label: '반납대', shortLabel: '📥 반납' },
+  W: { type: 'sink', solid: true, interactive: true, label: '싱크대', shortLabel: '🧼 싱크대' },
+  D: { type: 'plates', solid: true, interactive: true, label: '접시 선반', shortLabel: '🍽️ 접시' },
+  X: { type: 'trash', solid: true, interactive: true, label: '쓰레기통', shortLabel: '🗑️ 버리기' },
 };
 
 /**
@@ -417,6 +417,73 @@ export function pickRandomRecipe(activeOrders = [], isFirstOrder = false) {
 }
 
 /**
+ * Waiting customer personas for impatience cues & visual feedback.
+ */
+export const CUSTOMER_PERSONAS = [
+  {
+    id: 'jimin',
+    name: '지민',
+    avatar: '👩‍🎓',
+    shirtColor: '#4E82C4',
+    calmLine: '맛있겠다~',
+    warnLine: '배고파요!',
+    angryLine: '얼른 주세요!!',
+  },
+  {
+    id: 'boss',
+    name: '부장님',
+    avatar: '👨‍💼',
+    shirtColor: '#5B626E',
+    calmLine: '천천히 하세요',
+    warnLine: '점심시간 끝나가!',
+    angryLine: '지금 뭐 하는 거야!',
+  },
+  {
+    id: 'grandma',
+    name: '할머니',
+    avatar: '👵',
+    shirtColor: '#8B68A8',
+    calmLine: '정성껏 부탁해요',
+    warnLine: '아직 멀었나?',
+    angryLine: '아이고 배고파!',
+  },
+  {
+    id: 'minjun',
+    name: '민준',
+    avatar: '🧒',
+    shirtColor: '#3BA16B',
+    calmLine: '빨리 먹고 싶어!',
+    warnLine: '아직이예요?',
+    angryLine: '너무 늦어요!!',
+  },
+  {
+    id: 'critic',
+    name: '미식가',
+    avatar: '👩‍🍳',
+    shirtColor: '#C44D6D',
+    calmLine: '기대됩니다',
+    warnLine: '시간이 좀 걸리네요',
+    angryLine: '별점 1점 드립니다!',
+  },
+  {
+    id: 'astro',
+    name: '우주인',
+    avatar: '🧑‍🚀',
+    shirtColor: '#E07F2B',
+    calmLine: '지구의 맛집!',
+    warnLine: '우주선 떠나요!',
+    angryLine: '발사 직전이야!!',
+  },
+];
+
+export function pickCustomerPersona(usedIds = []) {
+  const used = new Set(usedIds);
+  const avail = CUSTOMER_PERSONAS.filter((c) => !used.has(c.id));
+  const pool = avail.length > 0 ? avail : CUSTOMER_PERSONAS;
+  return { ...pool[Math.floor(Math.random() * pool.length)] };
+}
+
+/**
  * Parse LAYOUT into grid metadata, interactive stations dictionary, and spawn position.
  */
 export function parseLayout(layout = LAYOUT) {
@@ -464,6 +531,7 @@ export function parseLayout(layout = LAYOUT) {
           solid: def.solid,
           interactive: def.interactive,
           label: def.label,
+          shortLabel: def.shortLabel || '',
           ingredientId: def.ingredientId || null,
           item: null,
           progress: 0,

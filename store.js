@@ -22,6 +22,7 @@ import {
   canAddToPlate,
   canMergePlates,
   pickRandomRecipe,
+  pickCustomerPersona,
   getItemDisplayName,
 } from './kitchen.js';
 
@@ -84,6 +85,39 @@ export const AUTO_ORDER_EMPTY_DELAY = 2.5;
 export const AUTO_ORDER_INTERVAL = 24.0;
 export const AUTO_ORDER_INTERVAL_RUSH = 14.0;
 
+export const DASH_DURATION = 0.18;
+export const DASH_SPEED_MULTIPLIER = 2.85;
+export const DASH_COOLDOWN = 3.5;
+
+export const TIME_QUIZ_COOLDOWN = 20.0;
+export const TIME_QUIZ_BONUS_FIRST = 20;
+export const TIME_QUIZ_BONUS_RETRY = 12;
+export const LOW_TIME_THRESHOLD = 60;
+export const LOW_TIME_QUIZ_BONUS = 5;
+export const MAX_ROUND_TIME = ROUND_DURATION + 30;
+
+export const DIFFICULTY_STAGES = [
+  { level: 1, label: 'Lv.1 영업 시작', orderTimeScale: 1.0, autoOrderInterval: 22, burnGraceScale: 1.0, expireScorePenalty: 40, expireTimePenalty: 6 },
+  { level: 2, label: 'Lv.2 손님 몰림', orderTimeScale: 0.88, autoOrderInterval: 17, burnGraceScale: 0.94, expireScorePenalty: 50, expireTimePenalty: 8 },
+  { level: 3, label: 'Lv.3 피크 타임', orderTimeScale: 0.76, autoOrderInterval: 13, burnGraceScale: 0.86, expireScorePenalty: 60, expireTimePenalty: 9 },
+  { level: 4, label: 'Lv.4 분노의 피크', orderTimeScale: 0.66, autoOrderInterval: 10, burnGraceScale: 0.78, expireScorePenalty: 70, expireTimePenalty: 10 },
+];
+
+export function getDifficultySpec(elapsed = 0, isRushTime = false) {
+  if (isRushTime || elapsed >= 135) return { ...DIFFICULTY_STAGES[3] };
+  if (elapsed >= 90) return { ...DIFFICULTY_STAGES[2] };
+  if (elapsed >= 45) return { ...DIFFICULTY_STAGES[1] };
+  return { ...DIFFICULTY_STAGES[0] };
+}
+
+export function getServingTimeBonus(ratio) {
+  const r = Number(ratio) || 0;
+  if (r >= 0.65) return 10;
+  if (r >= 0.40) return 6;
+  if (r >= 0.15) return 3;
+  return 0;
+}
+
 export const DEFAULT_PLAYER_ID = 'p1';
 
 export const DIFFICULTY_PRESETS = {
@@ -97,6 +131,9 @@ const HIGH_SCORE_KEY = 'cqs_highscore_v1';
 
 const DEFAULT_SETTINGS = {
   soundEnabled: true,
+  bgmEnabled: true,
+  bgmVolume: 0.45,
+  showLabels: true,
   touchMode: 'auto', // 'auto' | 'always' | 'hidden'
   quizTrigger: 'order', // 'order' | 'serve' | 'both'
   difficultyPreset: 'normal', // 'easy' | 'normal' | 'hard' | 'custom'
@@ -154,12 +191,18 @@ function sanitizeSettings(raw = {}) {
   const burnGrace = Number.isFinite(Number(raw.burnGrace))
     ? clamp(roundHalf(Number(raw.burnGrace)), 3.0, 12.0)
     : DEFAULT_SETTINGS.burnGrace;
+  const bgmVolume = Number.isFinite(Number(raw.bgmVolume))
+    ? clamp(Math.round(Number(raw.bgmVolume) * 100) / 100, 0, 1)
+    : DEFAULT_SETTINGS.bgmVolume;
   const difficultyPreset = ['easy', 'normal', 'hard', 'custom'].includes(raw.difficultyPreset)
     ? raw.difficultyPreset
     : detectMatchingPreset(chopTaps, cookTime, burnGrace);
 
   return {
     soundEnabled: typeof raw.soundEnabled === 'boolean' ? raw.soundEnabled : DEFAULT_SETTINGS.soundEnabled,
+    bgmEnabled: typeof raw.bgmEnabled === 'boolean' ? raw.bgmEnabled : DEFAULT_SETTINGS.bgmEnabled,
+    bgmVolume,
+    showLabels: typeof raw.showLabels === 'boolean' ? raw.showLabels : DEFAULT_SETTINGS.showLabels,
     touchMode: ['auto', 'always', 'hidden'].includes(raw.touchMode) ? raw.touchMode : DEFAULT_SETTINGS.touchMode,
     quizTrigger: ['order', 'serve', 'both'].includes(raw.quizTrigger) ? raw.quizTrigger : DEFAULT_SETTINGS.quizTrigger,
     difficultyPreset,
@@ -216,6 +259,10 @@ function makePlayer(id, spawn, name = '셰프') {
     workPulse: 0,
     targetStationKey: null,
     speedBuffTimer: 0,
+    dashTimer: 0,
+    dashCooldown: 0,
+    dashDirX: 0,
+    dashDirY: -1,
   };
 }
 
@@ -223,8 +270,9 @@ function createOrder(recipe, uid, opts = {}) {
   const bonusTime = opts.bonusTime || 0;
   const bonusScore = opts.bonusScore || 0;
   const scale = opts.orderTimeScale || 1.0;
-  const timeLimit = Math.max(25, Math.round(recipe.timeLimit * scale) + bonusTime);
+  const timeLimit = Math.max(20, Math.round(recipe.timeLimit * scale) + bonusTime);
   const isQuizBonus = typeof opts.isQuizBonus === 'boolean' ? opts.isQuizBonus : bonusScore > 0;
+  const customer = opts.customer || pickCustomerPersona(opts.usedCustomerIds || []);
   return {
     uid,
     recipeId: recipe.id,
@@ -237,6 +285,8 @@ function createOrder(recipe, uid, opts = {}) {
     baseScore: recipe.baseScore,
     bonusScore,
     isQuizBonus,
+    customer,
+    impatienceStage: 0,
   };
 }
 
@@ -249,6 +299,10 @@ function createFreshWorld(settings, highScore, activeUnitIds = DEFAULT_ACTIVE_UN
     isRushTime: false,
     rushBannerTimer: 0,
     elapsed: 0,
+    difficultyLevel: 1,
+    difficultyLabel: DIFFICULTY_STAGES[0].label,
+    timeQuizCooldown: 0,
+    timeDeltaFx: null, // { delta, seq }
     score: 0,
     highScore,
     combo: 0,
@@ -391,6 +445,8 @@ export function createLocalStore(options = {}) {
     ? loadActiveUnitIds()
     : sanitizeUnitIds(options.activeUnitIds || DEFAULT_ACTIVE_UNIT_IDS);
   let state = createFreshWorld(settings, highScore, activeUnitIds);
+  let timeDeltaSeq = 0;
+  let rushAnnounced = false;
 
   const listeners = new Set();
   const eventListeners = new Set();
@@ -417,11 +473,14 @@ export function createLocalStore(options = {}) {
     const isFirst = state.orders.length === 0 && state.servedCount === 0 && state.expiredCount === 0;
     const recipe = opts.recipe || pickRandomRecipe(state.orders, isFirst);
     const preset = DIFFICULTY_PRESETS[settings.difficultyPreset];
+    const diff = getDifficultySpec(state.elapsed, state.isRushTime);
+    const usedCustomerIds = state.orders.map((o) => o.customer?.id).filter(Boolean);
     const order = createOrder(recipe, state.nextOrderUid, {
       bonusTime: opts.bonusTime || 0,
       bonusScore: opts.bonusScore || 0,
       isQuizBonus: opts.isQuizBonus,
-      orderTimeScale: opts.orderTimeScale || preset?.orderTimeScale || 1.0,
+      orderTimeScale: (opts.orderTimeScale || preset?.orderTimeScale || 1.0) * diff.orderTimeScale,
+      usedCustomerIds,
     });
     state.nextOrderUid += 1;
     state.orders.push(order);
@@ -448,6 +507,7 @@ export function createLocalStore(options = {}) {
       pl.moveX = 0;
       pl.moveY = 0;
       pl.moving = false;
+      pl.dashTimer = 0;
     }
   }
 
@@ -469,10 +529,11 @@ export function createLocalStore(options = {}) {
     state = createFreshWorld(settings, highScore, activeUnitIds);
     state.phase = 'playing';
     state.paused = false;
+    rushAnnounced = false;
     // Start with 2 starter/balanced orders so player can begin cooking right away while still having 1 open quiz slot
     spawnOrder({ recipe: pickRandomRecipe([], true) });
     spawnOrder({ recipe: pickRandomRecipe(state.orders, false) });
-    state.autoOrderTimer = AUTO_ORDER_INTERVAL;
+    state.autoOrderTimer = DIFFICULTY_STAGES[0].autoOrderInterval;
     showToast('주문을 확인하고 요리를 시작해 보세요!', 'info', 2.4);
     emit({ type: 'start' });
     notify();
@@ -583,27 +644,41 @@ export function createLocalStore(options = {}) {
     state.maxCombo = Math.max(state.maxCombo, state.combo);
     state.servedCount += 1;
 
-    const tip = Math.round((order.timeLeft / order.timeLimit) * 35);
+    const ratio = Math.max(0, order.timeLeft) / Math.max(1, order.timeLimit);
+    const tip = Math.round(ratio * 35);
+    const timeBonus = getServingTimeBonus(ratio);
     const comboBonus = Math.min(state.combo - 1, 5) * 20;
     const rawTotal = order.baseScore + tip + comboBonus + (order.bonusScore || 0) + extraQuizBonus;
     const finalPoints = state.isRushTime ? Math.round(rawTotal * RUSH_MULTIPLIER) : rawTotal;
     state.score += finalPoints;
+
+    if (timeBonus > 0) {
+      state.timeLeft = Math.min(MAX_ROUND_TIME, state.timeLeft + timeBonus);
+      state.isRushTime = state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0;
+      timeDeltaSeq += 1;
+      state.timeDeltaFx = { delta: timeBonus, seq: timeDeltaSeq };
+    }
 
     // Return plate as dirty after delay to keep conservation invariant
     state.pendingDirtyPlates.push({ timer: DIRTY_RETURN_DELAY });
 
     const comboText = state.combo > 1 ? ` · ${state.combo}콤보!` : '';
     const rushText = state.isRushTime ? ' (러시 ×1.5)' : '';
-    showToast(`${recipe.name} 서빙! +${finalPoints}점${comboText}${rushText}`, 'success', 2.4);
+    const timeText = timeBonus > 0 ? ` · ⏱️+${timeBonus}초` : '';
+    showToast(`${recipe.name} 서빙! +${finalPoints}점${timeText}${comboText}${rushText}`, 'success', 2.4);
     emit({
       type: 'serve',
       x: station.col + 0.5,
       y: station.row + 0.5,
       points: finalPoints,
       combo: state.combo,
-      text: `+${finalPoints}${state.combo > 1 ? ` ×${state.combo}` : ''}`,
+      timeBonus,
+      text: `+${finalPoints}점${timeBonus > 0 ? ` · +${timeBonus}초` : ''}`,
       color: state.isRushTime ? '#E87A24' : '#3B9A62',
     });
+    if (timeBonus > 0) {
+      emit({ type: 'time_bonus', delta: timeBonus, x: station.col + 0.5, y: station.row + 0.5 });
+    }
 
     if (state.orders.length === 0) {
       state.autoOrderTimer = Math.min(state.autoOrderTimer, AUTO_ORDER_EMPTY_DELAY);
@@ -720,7 +795,7 @@ export function createLocalStore(options = {}) {
             if (check.ok) {
               held.contents.push({ id: station.item.id, state: station.item.state });
               station.item = null;
-              emit({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+              emit({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
             } else {
               showToast(check.reason, 'warn', 1.8);
             }
@@ -775,7 +850,7 @@ export function createLocalStore(options = {}) {
               held.contents.push({ id: station.item.id, state: station.item.state });
               station.item = null;
               station.progress = 0;
-              emit({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+              emit({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
             } else {
               showToast(check.reason, 'warn', 1.8);
             }
@@ -812,7 +887,7 @@ export function createLocalStore(options = {}) {
               held.contents.push({ id: station.item.id, state: station.item.state });
               station.item = null;
               station.progress = 0;
-              emit({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+              emit({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
             } else {
               showToast(check.reason, 'warn', 1.8);
             }
@@ -855,7 +930,7 @@ export function createLocalStore(options = {}) {
               station.burnProgress = 0;
               station.cookTime = 0;
               station.burnTime = 0;
-              emit({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+              emit({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
             } else {
               showToast(check.reason, 'warn', 1.8);
             }
@@ -878,7 +953,7 @@ export function createLocalStore(options = {}) {
         } else if (held && station.plateCount > 0 && held.kind === 'ingredient' && isPlateable(held)) {
           station.plateCount -= 1;
           player.heldItem = makePlate(false, [{ id: held.id, state: held.state }]);
-          emit({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '접시 담기!', color: '#3B9A62' });
+          emit({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '접시 담기!', color: '#3B9A62' });
         } else if (station.plateCount === 0) {
           showToast('깨끗한 접시가 없어요! 반납대→싱크대에서 설거지하세요.', 'warn', 2.2);
         }
@@ -1016,6 +1091,70 @@ export function createLocalStore(options = {}) {
         break;
       }
 
+      case 'DASH': {
+        const player = state.players[actorId];
+        if (!player || state.phase !== 'playing' || state.paused || state.activeQuiz) break;
+        if (player.dashCooldown > 0 || player.dashTimer > 0) {
+          emit({ type: 'dash_cd' });
+          break;
+        }
+        const mvMag = Math.hypot(player.moveX, player.moveY);
+        let dx = player.facingX;
+        let dy = player.facingY;
+        if (mvMag > 0.05) {
+          dx = player.moveX / mvMag;
+          dy = player.moveY / mvMag;
+          player.facingX = dx;
+          player.facingY = dy;
+        } else {
+          const fMag = Math.hypot(dx, dy);
+          if (fMag > 0.01) {
+            dx /= fMag;
+            dy /= fMag;
+          } else {
+            dx = 0;
+            dy = -1;
+          }
+        }
+        player.dashDirX = dx;
+        player.dashDirY = dy;
+        player.dashTimer = DASH_DURATION;
+        player.dashCooldown = DASH_COOLDOWN;
+        emit({ type: 'dash', x: player.x, y: player.y, dx, dy });
+        notify();
+        break;
+      }
+
+      case 'OPEN_TIME_QUIZ': {
+        if (state.phase !== 'playing' || state.paused || state.activeQuiz) break;
+        if (state.timeQuizCooldown > 0) {
+          showToast(`시간 연장 퀴즈 준비 중 (${Math.ceil(state.timeQuizCooldown)}초)`, 'warn', 1.6);
+          emit({ type: 'hint' });
+          notify();
+          break;
+        }
+        const quiz = pickQuizForSession(payload.quiz || null);
+        if (!quiz) break;
+        freezeAllPlayers();
+        state.activeQuiz = {
+          mode: 'time',
+          quiz,
+          attempts: 0,
+          wrongIndices: [],
+          solved: false,
+          firstTryCorrect: false,
+          feedbackMessage: '',
+          spawnedOrderName: '',
+          servedSummary: '',
+          earnedBonusScore: 0,
+          earnedTimeBonus: 0,
+          grantedSpeedBuff: false,
+          pendingServe: null,
+        };
+        notify();
+        break;
+      }
+
       case 'OPEN_ORDER_QUIZ': {
         if (state.phase !== 'playing' || state.paused || state.activeQuiz) break;
         if (state.orders.length >= MAX_ORDERS) {
@@ -1089,7 +1228,19 @@ export function createLocalStore(options = {}) {
           }
         }
 
-        if (aq.mode === 'order') {
+        if (aq.mode === 'time') {
+          const addSec = aq.firstTryCorrect ? TIME_QUIZ_BONUS_FIRST : TIME_QUIZ_BONUS_RETRY;
+          state.timeLeft = Math.min(MAX_ROUND_TIME, state.timeLeft + addSec);
+          state.isRushTime = state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0;
+          state.timeQuizCooldown = TIME_QUIZ_COOLDOWN;
+          timeDeltaSeq += 1;
+          state.timeDeltaFx = { delta: addSec, seq: timeDeltaSeq };
+          aq.earnedTimeBonus = addSec;
+          aq.feedbackMessage = aq.firstTryCorrect
+            ? `첫 시도 정답! ⏱️+${addSec}초 연장 · 스피드 업 ${QUIZ_SPEED_BUFF_DURATION}초!`
+            : `정답이에요! ⏱️+${addSec}초 연장되었습니다.`;
+          emit({ type: 'time_bonus', delta: addSec, text: `+${addSec}초!` });
+        } else if (aq.mode === 'order') {
           if (aq.firstTryCorrect) {
             state.score += QUIZ_BONUS_SCORE;
             const order = spawnOrder({
@@ -1098,7 +1249,17 @@ export function createLocalStore(options = {}) {
               isQuizBonus: true,
             });
             aq.spawnedOrderName = order?.name || '';
-            aq.feedbackMessage = `첫 시도 정답! +${QUIZ_BONUS_SCORE}점 · 스피드 업 ${QUIZ_SPEED_BUFF_DURATION}초!`;
+            let timeNote = '';
+            if (state.timeLeft <= LOW_TIME_THRESHOLD) {
+              state.timeLeft = Math.min(MAX_ROUND_TIME, state.timeLeft + LOW_TIME_QUIZ_BONUS);
+              state.isRushTime = state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0;
+              timeDeltaSeq += 1;
+              state.timeDeltaFx = { delta: LOW_TIME_QUIZ_BONUS, seq: timeDeltaSeq };
+              aq.earnedTimeBonus = LOW_TIME_QUIZ_BONUS;
+              timeNote = ` · ⏱️+${LOW_TIME_QUIZ_BONUS}초!`;
+              emit({ type: 'time_bonus', delta: LOW_TIME_QUIZ_BONUS });
+            }
+            aq.feedbackMessage = `첫 시도 정답! +${QUIZ_BONUS_SCORE}점 · 스피드 업 ${QUIZ_SPEED_BUFF_DURATION}초${timeNote}`;
           } else {
             const order = spawnOrder({
               bonusScore: 0,
@@ -1118,8 +1279,18 @@ export function createLocalStore(options = {}) {
             const pts = completeServing(targetPlayer, station, orderIdx, recipe, extra);
             aq.servedSummary = `${recipe.name} 서빙 완료! +${pts}점`;
           }
+          let timeNote = '';
+          if (aq.firstTryCorrect && state.timeLeft <= LOW_TIME_THRESHOLD) {
+            state.timeLeft = Math.min(MAX_ROUND_TIME, state.timeLeft + LOW_TIME_QUIZ_BONUS);
+            state.isRushTime = state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0;
+            timeDeltaSeq += 1;
+            state.timeDeltaFx = { delta: LOW_TIME_QUIZ_BONUS, seq: timeDeltaSeq };
+            aq.earnedTimeBonus = LOW_TIME_QUIZ_BONUS;
+            timeNote = ` · ⏱️+${LOW_TIME_QUIZ_BONUS}초!`;
+            emit({ type: 'time_bonus', delta: LOW_TIME_QUIZ_BONUS });
+          }
           aq.feedbackMessage = aq.firstTryCorrect
-            ? `첫 시도 정답! 보너스 +${QUIZ_BONUS_SCORE}점 & 스피드 업!`
+            ? `첫 시도 정답! 보너스 +${QUIZ_BONUS_SCORE}점 & 스피드 업${timeNote}`
             : '정답이에요! 서빙이 완료되었습니다.';
         }
 
@@ -1137,7 +1308,7 @@ export function createLocalStore(options = {}) {
         const wasOrder = state.activeQuiz.mode === 'order';
         state.activeQuiz = null;
         if (wasOrder) {
-          state.autoOrderTimer = state.isRushTime ? AUTO_ORDER_INTERVAL_RUSH : AUTO_ORDER_INTERVAL;
+          state.autoOrderTimer = getDifficultySpec(state.elapsed, state.isRushTime).autoOrderInterval;
         }
         notify();
         break;
@@ -1217,13 +1388,24 @@ export function createLocalStore(options = {}) {
     let hudDirty = false;
     state.elapsed += dt;
 
-    // 1. Round clock & Rush Time
+    // 1. Round clock, Rush Time, Time-Quiz Cooldown & Progressive Difficulty
     const prevSec = Math.ceil(state.timeLeft);
     state.timeLeft = Math.max(0, state.timeLeft - dt);
     if (Math.ceil(state.timeLeft) !== prevSec) hudDirty = true;
 
-    if (!state.isRushTime && state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0) {
-      state.isRushTime = true;
+    if (state.timeQuizCooldown > 0) {
+      const prevCd = Math.ceil(state.timeQuizCooldown);
+      state.timeQuizCooldown = Math.max(0, state.timeQuizCooldown - dt);
+      if (Math.ceil(state.timeQuizCooldown) !== prevCd) hudDirty = true;
+    }
+
+    const nowRush = state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0;
+    if (nowRush !== state.isRushTime) {
+      state.isRushTime = nowRush;
+      hudDirty = true;
+    }
+    if (nowRush && !rushAnnounced) {
+      rushAnnounced = true;
       state.rushBannerTimer = 3.2;
       showToast('러시타임 시작! 모든 서빙 점수 1.5배!', 'rush', 3.0);
       emit({ type: 'rush' });
@@ -1234,12 +1416,21 @@ export function createLocalStore(options = {}) {
       state.rushBannerTimer = Math.max(0, state.rushBannerTimer - dt);
     }
 
+    const diff = getDifficultySpec(state.elapsed, state.isRushTime);
+    if (diff.level > state.difficultyLevel) {
+      state.difficultyLevel = diff.level;
+      state.difficultyLabel = diff.label;
+      showToast(`🔥 난이도 ${diff.label}! 주문 시간이 더 빨라집니다!`, 'warn', 2.6);
+      emit({ type: 'difficulty_up', level: diff.level });
+      hudDirty = true;
+    }
+
     if (state.timeLeft <= 0) {
       finishGame();
       return;
     }
 
-    // 2. Move players with smooth circle-vs-tile collision sliding & speed buff
+    // 2. Move players with smooth circle-vs-tile collision sliding, dash & speed buff
     const chopHoldRate = 1 / (settings.chopTaps * 0.34);
     for (const player of Object.values(state.players)) {
       if (player.speedBuffTimer > 0) {
@@ -1250,28 +1441,50 @@ export function createLocalStore(options = {}) {
         }
       }
 
-      const speedMult = player.speedBuffTimer > 0 ? QUIZ_SPEED_BUFF_MULTIPLIER : 1.0;
-      const mag = Math.hypot(player.moveX, player.moveY);
-      if (mag > 0.05) {
-        const speedScale = Math.min(mag, 1);
-        const nx = player.moveX / mag;
-        const ny = player.moveY / mag;
-        player.facingX = nx;
-        player.facingY = ny;
-        player.moving = true;
-        player.walkPhase += dt * (8 + 5 * speedScale) * (player.speedBuffTimer > 0 ? 1.25 : 1);
-
-        const stepX = nx * PLAYER_SPEED * speedMult * speedScale * dt;
-        const stepY = ny * PLAYER_SPEED * speedMult * speedScale * dt;
-
-        if (!collidesWithWorld(state, player.x + stepX, player.y)) {
-          player.x += stepX;
+      if (player.dashCooldown > 0) {
+        const prevDashCd = Math.ceil(player.dashCooldown * 10);
+        player.dashCooldown = Math.max(0, player.dashCooldown - dt);
+        if (Math.ceil(player.dashCooldown * 10) !== prevDashCd || player.dashCooldown === 0) {
+          hudDirty = true;
         }
-        if (!collidesWithWorld(state, player.x, player.y + stepY)) {
-          player.y += stepY;
+      }
+
+      if (player.dashTimer > 0) {
+        player.dashTimer = Math.max(0, player.dashTimer - dt);
+        player.moving = true;
+        player.walkPhase += dt * 22;
+        const dStepX = player.dashDirX * PLAYER_SPEED * DASH_SPEED_MULTIPLIER * dt;
+        const dStepY = player.dashDirY * PLAYER_SPEED * DASH_SPEED_MULTIPLIER * dt;
+        if (!collidesWithWorld(state, player.x + dStepX, player.y)) {
+          player.x += dStepX;
+        }
+        if (!collidesWithWorld(state, player.x, player.y + dStepY)) {
+          player.y += dStepY;
         }
       } else {
-        player.moving = false;
+        const speedMult = player.speedBuffTimer > 0 ? QUIZ_SPEED_BUFF_MULTIPLIER : 1.0;
+        const mag = Math.hypot(player.moveX, player.moveY);
+        if (mag > 0.05) {
+          const speedScale = Math.min(mag, 1);
+          const nx = player.moveX / mag;
+          const ny = player.moveY / mag;
+          player.facingX = nx;
+          player.facingY = ny;
+          player.moving = true;
+          player.walkPhase += dt * (8 + 5 * speedScale) * (player.speedBuffTimer > 0 ? 1.25 : 1);
+
+          const stepX = nx * PLAYER_SPEED * speedMult * speedScale * dt;
+          const stepY = ny * PLAYER_SPEED * speedMult * speedScale * dt;
+
+          if (!collidesWithWorld(state, player.x + stepX, player.y)) {
+            player.x += stepX;
+          }
+          if (!collidesWithWorld(state, player.x, player.y + stepY)) {
+            player.y += stepY;
+          }
+        } else {
+          player.moving = false;
+        }
       }
 
       if (player.workPulse > 0) {
@@ -1301,7 +1514,7 @@ export function createLocalStore(options = {}) {
       }
     }
 
-    // 4. Stove automatic cooking & burning (uses settings.cookTime / settings.burnGrace)
+    // 4. Stove automatic cooking & burning (uses settings.cookTime / settings.burnGrace * difficulty)
     for (const st of Object.values(state.stations)) {
       if (st.type !== 'stove' || !st.item) continue;
       const rule = getCookResult(st.item);
@@ -1312,7 +1525,7 @@ export function createLocalStore(options = {}) {
           st.item = makeIngredient(st.item.id, rule.nextState);
           st.cookProgress = 0;
           st.burnProgress = 0;
-          st.burnTime = settings.burnGrace || rule.burnTime;
+          st.burnTime = (settings.burnGrace || rule.burnTime) * diff.burnGraceScale;
           emit({
             type: 'cook_done',
             x: st.col + 0.5,
@@ -1323,7 +1536,7 @@ export function createLocalStore(options = {}) {
           hudDirty = true;
         }
       } else if (isCookedOnStove(st.item)) {
-        const burnDuration = st.burnTime || settings.burnGrace || 6.5;
+        const burnDuration = st.burnTime || (settings.burnGrace || 6.5) * diff.burnGraceScale;
         st.burnProgress = clamp(st.burnProgress + dt / burnDuration, 0, 1);
         if (st.burnProgress >= 1) {
           st.item = makeIngredient(st.item.id, 'burnt');
@@ -1362,25 +1575,43 @@ export function createLocalStore(options = {}) {
       }
     }
 
-    // 6. Order timers & expirations
+    // 6. Order timers, customer impatience cues & expiration penalty (score + time)
     for (let i = state.orders.length - 1; i >= 0; i -= 1) {
       const order = state.orders[i];
       order.timeLeft -= dt;
+      const ratio = order.timeLeft / Math.max(1, order.timeLimit);
+      if (ratio <= 0.55 && ratio > 0.25 && (order.impatienceStage || 0) < 1) {
+        order.impatienceStage = 1;
+        emit({ type: 'customer_impatient', level: 1, orderUid: order.uid });
+        hudDirty = true;
+      } else if (ratio <= 0.25 && ratio > 0 && (order.impatienceStage || 0) < 2) {
+        order.impatienceStage = 2;
+        emit({ type: 'customer_impatient', level: 2, orderUid: order.uid });
+        hudDirty = true;
+      }
       if (order.timeLeft <= 0) {
         state.orders.splice(i, 1);
         state.expiredCount += 1;
         state.combo = 0;
-        state.score = Math.max(0, state.score - EXPIRE_PENALTY);
-        showToast(`${order.name} 시간 초과! -${EXPIRE_PENALTY}점`, 'danger', 2.4);
-        emit({ type: 'expire', text: `${order.shortName} 만료` });
+        state.score = Math.max(0, state.score - diff.expireScorePenalty);
+        state.timeLeft = Math.max(0, state.timeLeft - diff.expireTimePenalty);
+        timeDeltaSeq += 1;
+        state.timeDeltaFx = { delta: -diff.expireTimePenalty, seq: timeDeltaSeq };
+        const custName = order.customer?.name || '손님';
+        showToast(`😡 ${custName}이 화나서 나갔어요! -${diff.expireScorePenalty}점 · ⏱️-${diff.expireTimePenalty}초`, 'danger', 2.8);
+        emit({ type: 'expire', text: `-${diff.expireScorePenalty}점 · -${diff.expireTimePenalty}초` });
         if (state.orders.length === 0) {
           state.autoOrderTimer = Math.min(state.autoOrderTimer, AUTO_ORDER_EMPTY_DELAY);
         }
         hudDirty = true;
+        if (state.timeLeft <= 0) {
+          finishGame();
+          return;
+        }
       }
     }
 
-    // 7. Auto-order cadence (prevents stall while Q/주문 받기 awards quiz bonus)
+    // 7. Auto-order cadence (scales with progressive difficulty)
     if (state.orders.length < MAX_ORDERS) {
       state.autoOrderTimer -= dt;
       if (state.autoOrderTimer <= 0) {
@@ -1389,11 +1620,11 @@ export function createLocalStore(options = {}) {
           showToast(`새 주문 도착: ${order.name}`, 'info', 1.8);
           emit({ type: 'new_order' });
         }
-        state.autoOrderTimer = state.isRushTime ? AUTO_ORDER_INTERVAL_RUSH : AUTO_ORDER_INTERVAL;
+        state.autoOrderTimer = diff.autoOrderInterval;
         hudDirty = true;
       }
     } else {
-      state.autoOrderTimer = state.isRushTime ? AUTO_ORDER_INTERVAL_RUSH : AUTO_ORDER_INTERVAL;
+      state.autoOrderTimer = diff.autoOrderInterval;
     }
 
     // 8. Toast TTL
@@ -2045,6 +2276,9 @@ export function createCloudStore(options = {}) {
         state.isRushTime = false;
         state.activeQuiz = null;
         state.timeLeft = Number(roomMeta.durationSec) || ROUND_DURATION;
+        state.timeQuizCooldown = 0;
+        state.difficultyLevel = 1;
+        state.difficultyLabel = DIFFICULTY_STAGES[0].label;
         state.quizStats = { asked: 0, correct: 0, firstTryCorrect: 0, wrongAttempts: 0 };
         state.usedQuizIds = [];
         state.washedCount = 0;
@@ -2209,7 +2443,7 @@ export function createCloudStore(options = {}) {
           if (held.kind === 'plate' && station.item.kind === 'ingredient' && canAddToPlate(held, station.item).ok) {
             held.contents.push({ id: station.item.id, state: station.item.state });
             station.item = null;
-            setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+            setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
             outcome.changed = true;
             outcome.stat.interactions = 1;
           } else if (station.item.kind === 'plate' && held.kind === 'ingredient' && canAddToPlate(station.item, held).ok) {
@@ -2256,7 +2490,7 @@ export function createCloudStore(options = {}) {
           held.contents.push({ id: station.item.id, state: station.item.state });
           station.item = null;
           station.progress = 0;
-          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+          setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
           outcome.changed = true;
           outcome.stat.interactions = 1;
         }
@@ -2289,7 +2523,7 @@ export function createCloudStore(options = {}) {
           held.contents.push({ id: station.item.id, state: station.item.state });
           station.item = null;
           station.progress = 0;
-          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+          setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
           outcome.changed = true;
           outcome.stat.interactions = 1;
         }
@@ -2324,7 +2558,7 @@ export function createCloudStore(options = {}) {
           station.burnProgress = 0;
           station.cookTime = 0;
           station.burnTime = 0;
-          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+          setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
           outcome.changed = true;
           outcome.stat.interactions = 1;
         }
@@ -2347,7 +2581,7 @@ export function createCloudStore(options = {}) {
         } else if (held && station.plateCount > 0 && held.kind === 'ingredient' && isPlateable(held)) {
           station.plateCount -= 1;
           player.heldItem = makePlate(false, [{ id: held.id, state: held.state }]);
-          setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '접시 담기!', color: '#3B9A62' });
+          setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '접시 담기!', color: '#3B9A62' });
           outcome.changed = true;
           outcome.stat.interactions = 1;
         }
@@ -2401,7 +2635,14 @@ export function createCloudStore(options = {}) {
         group.combo += 1;
         group.maxCombo = Math.max(group.maxCombo, group.combo);
         group.servedCount += 1;
-        const tip = Math.round((Math.max(0, order.timeLeft) / Math.max(1, order.timeLimit)) * 35);
+        const ratio = Math.max(0, order.timeLeft) / Math.max(1, order.timeLimit);
+        const tip = Math.round(ratio * 35);
+        const orderExt = Math.min(8, getServingTimeBonus(ratio));
+        if (orderExt > 0) {
+          for (const rem of group.orders) {
+            rem.timeLeft = Math.min(rem.timeLimit + 10, rem.timeLeft + orderExt);
+          }
+        }
         const comboBonus = Math.min(group.combo - 1, 5) * 20;
         const endAt = Number(roomMeta?.endAt) || 0;
         const isRush = endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD;
@@ -2415,13 +2656,14 @@ export function createCloudStore(options = {}) {
           y: station.row + 0.5,
           points: pts,
           combo: group.combo,
-          text: `+${pts}${group.combo > 1 ? ` ×${group.combo}` : ''}`,
+          timeBonus: orderExt,
+          text: `+${pts}점${orderExt > 0 ? ` · +${orderExt}초` : ''}`,
           color: isRush ? '#E87A24' : '#3B9A62',
         });
         outcome.changed = true;
         outcome.stat.interactions = 1;
         outcome.stat.served = 1;
-        outcome.toast = { text: `${recipe.name} 서빙! +${pts}점`, tone: 'success' };
+        outcome.toast = { text: `${recipe.name} 서빙! +${pts}점${orderExt > 0 ? ` · 주문+${orderExt}초` : ''}`, tone: 'success' };
         if (group.orders.length === 0) {
           group.autoOrderAt = Math.min(group.autoOrderAt || Infinity, now + AUTO_ORDER_EMPTY_DELAY * 1000);
         }
@@ -2464,22 +2706,50 @@ export function createCloudStore(options = {}) {
       if (group.orders.length >= MAX_ORDERS) return undefined;
       const recipe = pickRandomRecipe(group.orders, group.orders.length === 0 && group.servedCount === 0);
       const preset = DIFFICULTY_PRESETS[state.settings.difficultyPreset];
+      const now = serverNow();
+      const startAt = Number(roomMeta?.startAt) || 0;
+      const endAt = Number(roomMeta?.endAt) || 0;
+      const diff = getDifficultySpec(startAt > 0 ? Math.max(0, (now - startAt) / 1000) : 0, endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD);
+      const usedCustomerIds = group.orders.map((o) => o.customer?.id).filter(Boolean);
       const order = createOrder(recipe, group.nextOrderUid, {
         bonusScore: opts.bonusScore || 0,
         bonusTime: opts.bonusTime || 0,
         isQuizBonus: Boolean(opts.isQuizBonus),
-        orderTimeScale: preset?.orderTimeScale || 1.0,
+        orderTimeScale: (preset?.orderTimeScale || 1.0) * diff.orderTimeScale,
+        usedCustomerIds,
       });
       group.nextOrderUid += 1;
       group.orders.push(order);
       if (opts.directBonusScore) {
         group.score += opts.directBonusScore;
       }
-      group.autoOrderAt = serverNow() + AUTO_ORDER_INTERVAL * 1000;
+      group.autoOrderAt = now + diff.autoOrderInterval * 1000;
       created = order;
       return group;
     });
     return res.committed ? created : null;
+  }
+
+  async function commitGroupTimeQuizBonus(addSec, bonusScore) {
+    if (!roomCode || !myGroupId) return { ok: false };
+    const res = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+      const group = normalizeGroupForTx(raw);
+      for (const rem of group.orders) {
+        rem.timeLeft = Math.min(rem.timeLimit + 15, rem.timeLeft + addSec);
+      }
+      group.score += bonusScore;
+      const now = serverNow();
+      group.lastEvent = {
+        id: `${now}-tq-${Math.random().toString(36).slice(2, 6)}`,
+        at: now,
+        type: 'time_bonus',
+        delta: addSec,
+        text: `주문 +${addSec}초`,
+        color: '#2A87C4',
+      };
+      return group;
+    });
+    return { ok: Boolean(res.committed) };
   }
 
   async function commitGroupServeWithQuiz(ps, extraBonus) {
@@ -2501,7 +2771,14 @@ export function createCloudStore(options = {}) {
       group.maxCombo = Math.max(group.maxCombo, group.combo);
       group.servedCount += 1;
       const now = serverNow();
-      const tip = Math.round((Math.max(0, order.timeLeft) / Math.max(1, order.timeLimit)) * 35);
+      const ratio = Math.max(0, order.timeLeft) / Math.max(1, order.timeLimit);
+      const tip = Math.round(ratio * 35);
+      const orderExt = Math.min(8, getServingTimeBonus(ratio));
+      if (orderExt > 0) {
+        for (const rem of group.orders) {
+          rem.timeLeft = Math.min(rem.timeLimit + 10, rem.timeLeft + orderExt);
+        }
+      }
       const comboBonus = Math.min(group.combo - 1, 5) * 20;
       const endAt = Number(roomMeta?.endAt) || 0;
       const isRush = endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD;
@@ -2516,7 +2793,7 @@ export function createCloudStore(options = {}) {
         type: 'serve',
         x: station.col + 0.5,
         y: station.row + 0.5,
-        text: `+${servedPoints}`,
+        text: `+${servedPoints}점${orderExt > 0 ? ` · +${orderExt}초` : ''}`,
         color: isRush ? '#E87A24' : '#3B9A62',
       };
       return group;
@@ -2548,6 +2825,12 @@ export function createCloudStore(options = {}) {
       group.lastTickAt = now;
       let changed = true;
 
+      const endAt = Number(roomMeta.endAt) || 0;
+      const startAt = Number(roomMeta.startAt) || 0;
+      const elapsedSec = startAt > 0 ? Math.max(0, (now - startAt) / 1000) : 0;
+      const isRush = endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD;
+      const diff = getDifficultySpec(elapsedSec, isRush);
+
       // Stove cook/burn
       for (const st of Object.values(group.stations)) {
         if (st.type !== 'stove' || !st.item) continue;
@@ -2559,11 +2842,11 @@ export function createCloudStore(options = {}) {
             st.item = makeIngredient(st.item.id, rule.nextState);
             st.cookProgress = 0;
             st.burnProgress = 0;
-            st.burnTime = state.settings.burnGrace || rule.burnTime;
+            st.burnTime = (state.settings.burnGrace || rule.burnTime) * diff.burnGraceScale;
             group.lastEvent = { id: `${now}-ck`, at: now, type: 'cook_done', x: st.col + 0.5, y: st.row + 0.5, text: '조리 완성!', color: '#F2A93B' };
           }
         } else if (isCookedOnStove(st.item)) {
-          const bDur = st.burnTime || state.settings.burnGrace || 6.5;
+          const bDur = st.burnTime || (state.settings.burnGrace || 6.5) * diff.burnGraceScale;
           st.burnProgress = clamp(st.burnProgress + dt / bDur, 0, 1);
           if (st.burnProgress >= 1) {
             st.item = makeIngredient(st.item.id, 'burnt');
@@ -2583,15 +2866,28 @@ export function createCloudStore(options = {}) {
         }
       }
 
-      // Order expiration
+      // Order impatience & expiration penalty
       for (let i = group.orders.length - 1; i >= 0; i -= 1) {
         const order = group.orders[i];
         order.timeLeft -= dt;
+        const ratio = order.timeLeft / Math.max(1, order.timeLimit);
+        if (ratio <= 0.55 && ratio > 0.25 && (order.impatienceStage || 0) < 1) {
+          order.impatienceStage = 1;
+          group.lastEvent = { id: `${now}-imp1-${order.uid}`, at: now, type: 'customer_impatient', level: 1 };
+        } else if (ratio <= 0.25 && ratio > 0 && (order.impatienceStage || 0) < 2) {
+          order.impatienceStage = 2;
+          group.lastEvent = { id: `${now}-imp2-${order.uid}`, at: now, type: 'customer_impatient', level: 2 };
+        }
         if (order.timeLeft <= 0) {
           group.orders.splice(i, 1);
           group.expiredCount += 1;
           group.combo = 0;
-          group.score = Math.max(0, group.score - EXPIRE_PENALTY);
+          group.score = Math.max(0, group.score - diff.expireScorePenalty);
+          // Also shave 5s off remaining orders as cooperative penalty
+          for (const rem of group.orders) {
+            rem.timeLeft = Math.max(1, rem.timeLeft - 5);
+          }
+          group.lastEvent = { id: `${now}-exp-${order.uid}`, at: now, type: 'expire', text: `-${diff.expireScorePenalty}점` };
           if (group.orders.length === 0) {
             group.autoOrderAt = Math.min(group.autoOrderAt || Infinity, now + AUTO_ORDER_EMPTY_DELAY * 1000);
           }
@@ -2599,16 +2895,16 @@ export function createCloudStore(options = {}) {
       }
 
       // Auto-order cadence
-      const endAt = Number(roomMeta.endAt) || 0;
-      const isRush = endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD;
       if (group.orders.length < MAX_ORDERS && now >= (group.autoOrderAt || 0)) {
         const recipe = pickRandomRecipe(group.orders, group.orders.length === 0 && group.servedCount === 0);
         const preset = DIFFICULTY_PRESETS[state.settings.difficultyPreset];
+        const usedCustomerIds = group.orders.map((o) => o.customer?.id).filter(Boolean);
         group.orders.push(createOrder(recipe, group.nextOrderUid, {
-          orderTimeScale: preset?.orderTimeScale || 1.0,
+          orderTimeScale: (preset?.orderTimeScale || 1.0) * diff.orderTimeScale,
+          usedCustomerIds,
         }));
         group.nextOrderUid += 1;
-        group.autoOrderAt = now + (isRush ? AUTO_ORDER_INTERVAL_RUSH : AUTO_ORDER_INTERVAL) * 1000;
+        group.autoOrderAt = now + diff.autoOrderInterval * 1000;
       }
 
       return changed ? group : undefined;
@@ -2793,6 +3089,72 @@ export function createCloudStore(options = {}) {
         break;
       }
 
+      case 'DASH': {
+        const pl = state.players[localUid];
+        if (!pl || state.phase !== 'playing' || state.paused || state.activeQuiz) break;
+        if (serverNow() < (Number(roomMeta?.startAt) || 0)) break;
+        if ((pl.dashCooldown || 0) > 0 || (pl.dashTimer || 0) > 0) {
+          emit({ type: 'dash_cd' });
+          break;
+        }
+        const mvMag = Math.hypot(pl.moveX, pl.moveY);
+        let dx = pl.facingX;
+        let dy = pl.facingY;
+        if (mvMag > 0.05) {
+          dx = pl.moveX / mvMag;
+          dy = pl.moveY / mvMag;
+          pl.facingX = dx;
+          pl.facingY = dy;
+        } else {
+          const fMag = Math.hypot(dx, dy);
+          if (fMag > 0.01) { dx /= fMag; dy /= fMag; } else { dx = 0; dy = -1; }
+        }
+        pl.dashDirX = dx;
+        pl.dashDirY = dy;
+        pl.dashTimer = DASH_DURATION;
+        pl.dashCooldown = DASH_COOLDOWN;
+        emit({ type: 'dash', x: pl.x, y: pl.y, dx, dy });
+        notify();
+        break;
+      }
+
+      case 'OPEN_TIME_QUIZ': {
+        if (state.phase !== 'playing' || state.paused || state.activeQuiz) break;
+        if (serverNow() < (Number(roomMeta?.startAt) || 0)) break;
+        if ((state.timeQuizCooldown || 0) > 0) {
+          showToast(`시간 연장 퀴즈 준비 중 (${Math.ceil(state.timeQuizCooldown)}초)`, 'warn', 1.6);
+          emit({ type: 'hint' });
+          notify();
+          break;
+        }
+        const quiz = pickQuizFromRoom();
+        const pl = state.players[localUid];
+        if (pl) {
+          pl.moveX = 0;
+          pl.moveY = 0;
+          pl.moving = false;
+          pl.holdingInteract = false;
+          pl.dashTimer = 0;
+        }
+        state.activeQuiz = {
+          mode: 'time',
+          quiz,
+          attempts: 0,
+          wrongIndices: [],
+          solved: false,
+          firstTryCorrect: false,
+          feedbackMessage: '',
+          spawnedOrderName: '',
+          servedSummary: '',
+          earnedBonusScore: 0,
+          earnedTimeBonus: 0,
+          grantedSpeedBuff: false,
+          pendingServe: null,
+        };
+        notify();
+        break;
+      }
+
       case 'OPEN_ORDER_QUIZ': {
         if (state.phase !== 'playing' || state.paused || state.activeQuiz) break;
         if (serverNow() < (Number(roomMeta?.startAt) || 0)) break;
@@ -2863,7 +3225,18 @@ export function createCloudStore(options = {}) {
           }
         }
 
-        if (aq.mode === 'order') {
+        if (aq.mode === 'time') {
+          const addSec = aq.firstTryCorrect ? 15 : 10;
+          const bonusPts = aq.firstTryCorrect ? 30 : 15;
+          state.timeQuizCooldown = TIME_QUIZ_COOLDOWN;
+          aq.earnedTimeBonus = addSec;
+          aq.earnedBonusScore = bonusPts;
+          commitGroupTimeQuizBonus(addSec, bonusPts);
+          aq.feedbackMessage = aq.firstTryCorrect
+            ? `첫 시도 정답! 모든 주문 ⏱️+${addSec}초 · +${bonusPts}점 · 스피드 업!`
+            : `정답이에요! 모든 주문 ⏱️+${addSec}초 · +${bonusPts}점!`;
+          emit({ type: 'time_bonus', delta: addSec, text: `주문 +${addSec}초` });
+        } else if (aq.mode === 'order') {
           commitGroupOrder({
             directBonusScore: aq.firstTryCorrect ? QUIZ_BONUS_SCORE : 0,
             bonusTime: aq.firstTryCorrect ? QUIZ_BONUS_TIME : 0,
@@ -2941,6 +3314,11 @@ export function createCloudStore(options = {}) {
       const now = serverNow();
       const startAt = Number(roomMeta.startAt) || 0;
       const endAt = Number(roomMeta.endAt) || 0;
+      if (state.timeQuizCooldown > 0) {
+        const prevCd = Math.ceil(state.timeQuizCooldown);
+        state.timeQuizCooldown = Math.max(0, state.timeQuizCooldown - dt);
+        if (Math.ceil(state.timeQuizCooldown) !== prevCd) notify();
+      }
       if (endAt > 0) {
         const nextLeft = Math.max(0, (endAt - Math.max(now, startAt)) / 1000);
         if (Math.ceil(nextLeft) !== Math.ceil(state.timeLeft)) {
@@ -2948,6 +3326,15 @@ export function createCloudStore(options = {}) {
           notify();
         } else {
           state.timeLeft = nextLeft;
+        }
+        const elapsedSec = startAt > 0 ? Math.max(0, (now - startAt) / 1000) : 0;
+        const diff = getDifficultySpec(elapsedSec, state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0);
+        if (diff.level > (state.difficultyLevel || 1)) {
+          state.difficultyLevel = diff.level;
+          state.difficultyLabel = diff.label;
+          showToast(`🔥 난이도 ${diff.label}!`, 'warn', 2.4);
+          emit({ type: 'difficulty_up', level: diff.level });
+          notify();
         }
         if (!lastRushEmitted && state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0) {
           lastRushEmitted = true;
@@ -2974,28 +3361,43 @@ export function createCloudStore(options = {}) {
     const now = serverNow();
     const inCountdown = now < (Number(roomMeta.startAt) || 0);
 
-    // Move local chef smoothly at 60Hz
+    // Move local chef smoothly at 60Hz (with dash burst & cooldown)
     const me = state.players[localUid];
     if (me && !inCountdown && !state.activeQuiz) {
       if (me.speedBuffTimer > 0) {
         me.speedBuffTimer = Math.max(0, me.speedBuffTimer - dt);
       }
-      const speedMult = me.speedBuffTimer > 0 ? QUIZ_SPEED_BUFF_MULTIPLIER : 1.0;
-      const mag = Math.hypot(me.moveX, me.moveY);
-      if (mag > 0.05) {
-        const scale = Math.min(mag, 1);
-        const nx = me.moveX / mag;
-        const ny = me.moveY / mag;
-        me.facingX = nx;
-        me.facingY = ny;
+      if ((me.dashCooldown || 0) > 0) {
+        const prevD = Math.ceil(me.dashCooldown * 10);
+        me.dashCooldown = Math.max(0, me.dashCooldown - dt);
+        if (Math.ceil(me.dashCooldown * 10) !== prevD || me.dashCooldown === 0) notify();
+      }
+      if ((me.dashTimer || 0) > 0) {
+        me.dashTimer = Math.max(0, me.dashTimer - dt);
         me.moving = true;
-        me.walkPhase += dt * (8 + 5 * scale);
-        const sx = nx * PLAYER_SPEED * speedMult * scale * dt;
-        const sy = ny * PLAYER_SPEED * speedMult * scale * dt;
+        me.walkPhase += dt * 22;
+        const sx = me.dashDirX * PLAYER_SPEED * DASH_SPEED_MULTIPLIER * dt;
+        const sy = me.dashDirY * PLAYER_SPEED * DASH_SPEED_MULTIPLIER * dt;
         if (!collidesWithWorld(state, me.x + sx, me.y)) me.x += sx;
         if (!collidesWithWorld(state, me.x, me.y + sy)) me.y += sy;
       } else {
-        me.moving = false;
+        const speedMult = me.speedBuffTimer > 0 ? QUIZ_SPEED_BUFF_MULTIPLIER : 1.0;
+        const mag = Math.hypot(me.moveX, me.moveY);
+        if (mag > 0.05) {
+          const scale = Math.min(mag, 1);
+          const nx = me.moveX / mag;
+          const ny = me.moveY / mag;
+          me.facingX = nx;
+          me.facingY = ny;
+          me.moving = true;
+          me.walkPhase += dt * (8 + 5 * scale);
+          const sx = nx * PLAYER_SPEED * speedMult * scale * dt;
+          const sy = ny * PLAYER_SPEED * speedMult * scale * dt;
+          if (!collidesWithWorld(state, me.x + sx, me.y)) me.x += sx;
+          if (!collidesWithWorld(state, me.x, me.y + sy)) me.y += sy;
+        } else {
+          me.moving = false;
+        }
       }
 
       const prevTarget = me.targetStationKey;

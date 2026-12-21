@@ -31,10 +31,13 @@ import { createRenderer3D } from './render3d.js';
 import { createQuizStudio } from './studio.js';
 import { createAdminController } from './admin.js';
 import { rankingService, createRankingModalController, resolveRankingUnit } from './ranking.js';
+import { createAudioEngine } from './audio.js';
 import {
   createClassroomController,
   extractRoomCodeFromLocation,
 } from './classroom.js';
+
+const audio = createAudioEngine();
 
 let store = localStore;
 let storeUnsub = null;
@@ -63,6 +66,8 @@ const statusPill = document.getElementById('status-pill');
 const hudTimer = document.getElementById('hud-timer');
 const hudScore = document.getElementById('hud-score');
 const rushPill = document.getElementById('rush-pill');
+const difficultyPill = document.getElementById('difficulty-pill');
+const btnTimeQuiz = document.getElementById('btn-time-quiz');
 const rushBanner = document.getElementById('rush-banner');
 const toastBanner = document.getElementById('toast-banner');
 const heldText = document.getElementById('held-text');
@@ -72,6 +77,8 @@ const joystickBase = document.getElementById('joystick-base');
 const joystickKnob = document.getElementById('joystick-knob');
 const btnUse = document.getElementById('btn-use');
 const btnUseSub = document.getElementById('btn-use-sub');
+const btnDash = document.getElementById('btn-dash');
+const btnDashSub = document.getElementById('btn-dash-sub');
 const btnOrder = document.getElementById('btn-order');
 const btnOrderSub = document.getElementById('btn-order-sub');
 const btnOrderCount = document.getElementById('btn-order-count');
@@ -145,6 +152,13 @@ const valCookTime = document.getElementById('val-cook-time');
 const rangeBurnGrace = document.getElementById('range-burn-grace');
 const valBurnGrace = document.getElementById('val-burn-grace');
 const toggleSoundBtn = document.getElementById('toggle-sound');
+const toggleBgmBtn = document.getElementById('toggle-bgm');
+const rangeBgmVol = document.getElementById('range-bgm-vol');
+const valBgmVol = document.getElementById('val-bgm-vol');
+const btnBgmUpload = document.getElementById('btn-bgm-upload');
+const bgmFileInput = document.getElementById('bgm-file-input');
+const bgmFileName = document.getElementById('bgm-file-name');
+const toggleLabelsBtn = document.getElementById('toggle-labels');
 const touchModeBtns = [
   document.getElementById('touch-mode-auto'),
   document.getElementById('touch-mode-always'),
@@ -174,7 +188,10 @@ const btnGameoverViewRanking = document.getElementById('btn-gameover-view-rankin
 const gameoverRankStatus = document.getElementById('gameover-rank-status');
 
 // Runtime UI state
-let autoTouchDetected = false;
+let autoTouchDetected = Boolean(
+  (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)
+  || (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches),
+);
 let renderedOrderKey = '';
 let renderedQuizKey = null;
 let orderCardNodes = new Map();
@@ -183,6 +200,7 @@ let settingsTab = 'main';
 let exitOpen = false;
 let lastFrameTime = performance.now();
 let lastHudTick = 0;
+let lastTimeDeltaSeq = 0;
 
 function updateActiveSetLabels() {
   const st = store.getState();
@@ -313,94 +331,23 @@ rankingModal = createRankingModalController({
   showNotice,
 });
 
-// Web Audio procedural SFX (lightweight, zero external audio assets)
-let audioCtx = null;
-
+// Audio Engine bridge (unlocks bgm-8bit-original.mp3 & SFX strictly after first gesture)
 function ensureAudio() {
-  if (!store.getState().settings.soundEnabled) return null;
-  if (!audioCtx && typeof window !== 'undefined') {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (Ctx) audioCtx = new Ctx();
-  }
-  if (audioCtx && audioCtx.state === 'suspended') {
-    audioCtx.resume().catch(() => {});
-  }
-  return audioCtx;
+  audio.unlock();
 }
 
-function playTone(freq, duration = 0.08, type = 'triangle', gainVal = 0.08, endFreq = null) {
-  const ctx = ensureAudio();
-  if (!ctx) return;
-  const now = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = type;
-  osc.frequency.setValueAtTime(freq, now);
-  if (endFreq !== null) {
-    osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), now + duration);
-  }
-  gain.gain.setValueAtTime(0.001, now);
-  gain.gain.linearRampToValueAtTime(gainVal, now + 0.01);
-  gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start(now);
-  osc.stop(now + duration + 0.01);
-}
-
-function playSfx(eventType) {
-  if (!store.getState().settings.soundEnabled) return;
-  switch (eventType) {
-    case 'chop':
-      playTone(220, 0.05, 'square', 0.035, 110);
-      break;
-    case 'mix':
-      playTone(300, 0.06, 'sawtooth', 0.025, 420);
-      break;
-    case 'wash':
-      playTone(540, 0.06, 'sine', 0.03, 760);
-      break;
-    case 'chop_done':
-    case 'mix_done':
-    case 'cook_done':
-    case 'wash_done':
-      playTone(523, 0.09, 'triangle', 0.07);
-      setTimeout(() => playTone(659, 0.12, 'triangle', 0.07), 75);
-      break;
-    case 'serve':
-      playTone(880, 0.12, 'sine', 0.09);
-      setTimeout(() => playTone(1174, 0.18, 'sine', 0.09), 90);
-      break;
-    case 'burn':
-    case 'expire':
-      playTone(240, 0.16, 'sawtooth', 0.06, 120);
-      setTimeout(() => playTone(180, 0.2, 'sawtooth', 0.06, 95), 140);
-      break;
-    case 'rush':
-      playTone(587, 0.13, 'square', 0.05);
-      setTimeout(() => playTone(784, 0.13, 'square', 0.05), 140);
-      setTimeout(() => playTone(1046, 0.24, 'square', 0.05), 280);
-      break;
-    case 'quiz_ok':
-      playTone(523, 0.09, 'triangle', 0.08);
-      setTimeout(() => playTone(659, 0.09, 'triangle', 0.08), 80);
-      setTimeout(() => playTone(784, 0.18, 'triangle', 0.08), 160);
-      break;
-    case 'quiz_fail':
-      playTone(280, 0.12, 'triangle', 0.07, 190);
-      break;
-    case 'pickup':
-      playTone(420, 0.05, 'sine', 0.05, 560);
-      break;
-    case 'drop':
-      playTone(320, 0.05, 'sine', 0.05, 220);
-      break;
-    case 'trash':
-      playTone(170, 0.09, 'sawtooth', 0.04, 80);
-      break;
-    default:
-      break;
-  }
+function syncAudioState(state) {
+  const s = state?.settings || {};
+  audio.syncBgm({
+    active: state?.phase === 'playing',
+    phase: state?.phase || 'title',
+    paused: Boolean(state?.paused),
+    quizOpen: Boolean(state?.activeQuiz),
+    rush: Boolean(state?.isRushTime),
+    soundEnabled: s.soundEnabled !== false,
+    bgmEnabled: s.bgmEnabled !== false,
+    volume: typeof s.bgmVolume === 'number' ? s.bgmVolume : 0.45,
+  });
 }
 
 // Build static 6-recipe guide inside settings modal
@@ -452,6 +399,14 @@ window.addEventListener(
   { passive: true },
 );
 
+window.addEventListener('touchstart', () => ensureAudio(), { passive: true, once: true });
+window.addEventListener('keydown', () => ensureAudio(), { passive: true, once: true });
+
+// Suppress long-press browser context menu on tablet game surfaces
+for (const surf of [canvas2d, canvas3d, document.getElementById('touch-controls')]) {
+  surf?.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
 function formatTime(seconds) {
   const total = Math.max(0, Math.ceil(seconds));
   const m = Math.floor(total / 60);
@@ -494,6 +449,20 @@ function syncOrders(state) {
         head.appendChild(tag);
       }
 
+      let speech = null;
+      let custRow = null;
+      if (order.customer) {
+        custRow = document.createElement('div');
+        custRow.className = 'order-customer-row';
+        const custName = document.createElement('span');
+        custName.className = 'order-cust-name';
+        custName.textContent = `${order.customer.avatar} ${order.customer.name}`;
+        speech = document.createElement('span');
+        speech.className = 'order-speech';
+        speech.textContent = order.customer.calmLine || '';
+        custRow.append(custName, speech);
+      }
+
       const ings = document.createElement('div');
       ings.className = 'order-ingredients';
       for (const ing of order.ingredients) {
@@ -514,9 +483,10 @@ function syncOrders(state) {
       sec.className = 'order-timer-sec';
       timerWrap.append(track, sec);
 
-      card.append(head, ings, timerWrap);
+      if (custRow) card.append(head, custRow, ings, timerWrap);
+      else card.append(head, ings, timerWrap);
       ordersContainer.appendChild(card);
-      orderCardNodes.set(order.uid, { card, fill, sec });
+      orderCardNodes.set(order.uid, { card, fill, sec, speech });
     }
   }
 
@@ -524,10 +494,22 @@ function syncOrders(state) {
     const refs = orderCardNodes.get(order.uid);
     if (!refs) continue;
     const ratio = Math.max(0, Math.min(1, order.timeLeft / order.timeLimit));
+    const stage = typeof order.impatienceStage === 'number'
+      ? order.impatienceStage
+      : (ratio <= 0.25 ? 2 : ratio <= 0.55 ? 1 : 0);
     refs.fill.style.width = `${Math.round(ratio * 100)}%`;
-    refs.fill.classList.toggle('warn', ratio <= 0.5 && ratio > 0.25);
+    refs.fill.classList.toggle('warn', ratio <= 0.55 && ratio > 0.25);
     refs.fill.classList.toggle('danger', ratio <= 0.25);
     refs.card.classList.toggle('order-urgent', ratio <= 0.25);
+    refs.card.classList.toggle('order-warn-wiggle', stage === 1);
+    refs.card.classList.toggle('order-angry-shake', stage === 2);
+    if (refs.speech && order.customer) {
+      refs.speech.textContent = stage === 2
+        ? order.customer.angryLine
+        : stage === 1
+          ? order.customer.warnLine
+          : order.customer.calmLine;
+    }
     refs.sec.textContent = `${Math.ceil(order.timeLeft)}s`;
   }
 }
@@ -542,11 +524,16 @@ function syncQuizOverlay(state) {
 
   questionOverlay.classList.remove('hidden');
   const { quiz, mode, wrongIndices, solved, firstTryCorrect, feedbackMessage } = aq;
+  const isCoop = store.getMeta?.().adapter === 'cloudStore';
   const quizKey = `${mode}:${quiz.id}:${quiz.question}`;
 
   if (renderedQuizKey !== quizKey) {
     renderedQuizKey = quizKey;
-    quizModeBadge.textContent = mode === 'serve' ? '서빙 제출 퀴즈' : '새 주문 퀴즈';
+    quizModeBadge.textContent = mode === 'time'
+      ? '⏱️ 시간 연장 퀴즈'
+      : mode === 'serve'
+        ? '서빙 제출 퀴즈'
+        : '새 주문 퀴즈';
     quizSetBadge.textContent = quiz.setTitle || '기본 샘플';
     quizCategory.textContent = quiz.category || '일반';
     quizQuestion.textContent = quiz.question;
@@ -564,12 +551,22 @@ function syncQuizOverlay(state) {
     });
   }
 
-  // Update reward hint chip dynamically based on retry attempts
+  // Update reward hint chip dynamically based on mode & retry attempts
   if (aq.attempts === 0 && !solved) {
-    quizRewardBadge.textContent = '첫 시도 +50점 · 스피드 업';
+    if (mode === 'time') {
+      quizRewardBadge.textContent = isCoop
+        ? '정답 시 주문 +15초/+10초 · +30점'
+        : '첫 시도 +20초 (재도전 +12초)';
+    } else {
+      quizRewardBadge.textContent = !isCoop && state.timeLeft <= 60
+        ? '첫 시도 +50점 · 스피드 업 · +5초'
+        : '첫 시도 +50점 · 스피드 업';
+    }
     quizRewardBadge.classList.remove('hidden');
   } else if (!solved) {
-    quizRewardBadge.textContent = '재도전 중 (정답 맞추기)';
+    quizRewardBadge.textContent = mode === 'time'
+      ? (isCoop ? '재도전 정답 시 주문 +10초 · +15점' : '재도전 정답 시 +12초')
+      : '재도전 중 (정답 맞추기)';
     quizRewardBadge.classList.remove('hidden');
   } else {
     quizRewardBadge.classList.add('hidden');
@@ -594,12 +591,25 @@ function syncQuizOverlay(state) {
   if (solved) {
     quizFeedback.classList.remove('hidden', 'ok', 'fail');
     quizFeedback.classList.add('ok');
-    quizResultTitle.textContent = firstTryCorrect
-      ? '첫 시도 정답! +50점 · 스피드 업 7초!'
-      : '정답이에요!';
+    if (mode === 'time') {
+      const gained = Number(aq.earnedTimeBonus) || (firstTryCorrect ? (isCoop ? 15 : 20) : (isCoop ? 10 : 12));
+      quizResultTitle.textContent = firstTryCorrect
+        ? (isCoop ? `첫 시도 정답! 주문 시간 +${gained}초 · +30점!` : `첫 시도 정답! 시간 +${gained}초 연장!`)
+        : (isCoop ? `정답! 주문 시간 +${gained}초 · +15점!` : `정답! 시간 +${gained}초 연장!`);
+    } else {
+      quizResultTitle.textContent = firstTryCorrect
+        ? '첫 시도 정답! +50점 · 스피드 업 7초!'
+        : '정답이에요!';
+    }
     quizExplanation.textContent = quiz.explanation || '잘 맞혔어요! 다음 요리를 이어가 보세요.';
-    quizSpawnedNote.textContent = aq.servedSummary
+    const extraTimeNote = aq.earnedTimeBonus > 0 && mode !== 'time'
+      ? ` · 시간 +${aq.earnedTimeBonus}초!`
+      : '';
+    const baseNote = aq.servedSummary
       || (aq.spawnedOrderName ? `새 주문 추가: ${aq.spawnedOrderName}` : '');
+    quizSpawnedNote.textContent = mode === 'time'
+      ? (isCoop ? `모둠 주문 제한시간 +${Number(aq.earnedTimeBonus) || (firstTryCorrect ? 15 : 10)}초 연장` : `라운드 남은 시간 +${Number(aq.earnedTimeBonus) || (firstTryCorrect ? 20 : 12)}초 연장`)
+      : `${baseNote}${extraTimeNote}`;
   } else {
     quizFeedback.classList.add('hidden');
   }
@@ -721,6 +731,27 @@ function syncSettingsModal(state) {
   toggleSoundBtn.textContent = s.soundEnabled ? '켜짐' : '꺼짐';
   toggleSoundBtn.classList.toggle('on', s.soundEnabled);
   toggleSoundBtn.setAttribute('aria-pressed', String(s.soundEnabled));
+
+  const bgmOn = s.bgmEnabled !== false;
+  if (toggleBgmBtn) {
+    toggleBgmBtn.textContent = bgmOn ? '켜짐' : '꺼짐';
+    toggleBgmBtn.classList.toggle('on', bgmOn);
+    toggleBgmBtn.setAttribute('aria-pressed', String(bgmOn));
+  }
+  const volPct = Math.round((typeof s.bgmVolume === 'number' ? s.bgmVolume : 0.45) * 100);
+  if (rangeBgmVol) rangeBgmVol.value = String(volPct);
+  if (valBgmVol) valBgmVol.textContent = `${volPct}%`;
+  if (bgmFileName) {
+    const info = audio.getBgmInfo();
+    bgmFileName.textContent = info?.activeName || '기본 내장 음악';
+  }
+  const labelsOn = s.showLabels !== false;
+  if (toggleLabelsBtn) {
+    toggleLabelsBtn.textContent = labelsOn ? '켜짐' : '꺼짐';
+    toggleLabelsBtn.classList.toggle('on', labelsOn);
+    toggleLabelsBtn.setAttribute('aria-pressed', String(labelsOn));
+  }
+
   for (const btn of touchModeBtns) {
     btn.classList.toggle('active', btn.dataset.mode === s.touchMode);
   }
@@ -882,10 +913,38 @@ function syncHud(state) {
   titleHighScore.textContent = state.highScore.toLocaleString();
 
   hudTimer.textContent = formatTime(state.timeLeft);
+  if (state.timeDeltaFx && state.timeDeltaFx.seq && state.timeDeltaFx.seq !== lastTimeDeltaSeq) {
+    lastTimeDeltaSeq = state.timeDeltaFx.seq;
+    const isBonus = state.timeDeltaFx.delta > 0;
+    hudTimer.classList.remove('timer-bonus-flash', 'timer-penalty-flash');
+    void hudTimer.offsetWidth;
+    hudTimer.classList.add(isBonus ? 'timer-bonus-flash' : 'timer-penalty-flash');
+  }
   hudScore.textContent = state.score.toLocaleString();
   statusPill.classList.toggle('rush-active', state.isRushTime && state.phase === 'playing');
   rushPill.classList.toggle('hidden', !(state.isRushTime && state.phase === 'playing'));
   rushBanner.classList.toggle('hidden', !(state.rushBannerTimer > 0 && state.phase === 'playing'));
+
+  const isCoop = store.getMeta?.().adapter === 'cloudStore';
+  if (difficultyPill) {
+    const lv = Math.max(1, Math.min(4, Number(state.difficultyLevel) || 1));
+    difficultyPill.textContent = state.difficultyLabel || 'Lv.1 영업 시작';
+    difficultyPill.className = `diff-lv-${lv}`;
+  }
+  if (btnTimeQuiz) {
+    const tqCd = Number(state.timeQuizCooldown) || 0;
+    if (tqCd > 0) {
+      btnTimeQuiz.textContent = `⏱️ ${Math.ceil(tqCd)}s`;
+      btnTimeQuiz.classList.add('on-cooldown');
+      btnTimeQuiz.classList.remove('time-quiz-urgent');
+      btnTimeQuiz.setAttribute('aria-disabled', 'true');
+    } else {
+      btnTimeQuiz.textContent = isCoop ? '⏱️ 주문 +15초' : '⏱️ 퀴즈 +20초';
+      btnTimeQuiz.classList.remove('on-cooldown');
+      btnTimeQuiz.classList.toggle('time-quiz-urgent', state.phase === 'playing' && state.timeLeft <= 60);
+      btnTimeQuiz.setAttribute('aria-disabled', 'false');
+    }
+  }
 
   if (state.combo >= 2 && state.phase === 'playing') {
     comboBadge.classList.remove('hidden');
@@ -900,6 +959,17 @@ function syncHud(state) {
     speedBuffBadge.textContent = `⚡ 스피드 업 ${player.speedBuffTimer.toFixed(1)}s`;
   } else {
     speedBuffBadge.classList.add('hidden');
+  }
+
+  if (btnDash && btnDashSub) {
+    const dashCd = Number(player?.dashCooldown) || 0;
+    if (dashCd > 0) {
+      btnDash.classList.add('on-cooldown');
+      btnDashSub.textContent = `${dashCd.toFixed(1)}s`;
+    } else {
+      btnDash.classList.remove('on-cooldown');
+      btnDashSub.textContent = '준비!';
+    }
   }
 
   if (state.toast) {
@@ -918,6 +988,7 @@ function syncHud(state) {
   btnOrder.classList.toggle('full', state.orders.length >= MAX_ORDERS);
   btnOrderSub.textContent = state.settings.quizTrigger === 'serve' ? '새 주문' : '퀴즈 +50';
 
+  syncAudioState(state);
   syncOrders(state);
   syncQuizOverlay(state);
   syncSettingsModal(state);
@@ -942,20 +1013,38 @@ function attachStore(nextStore) {
   setActiveStore(store);
   renderedOrderKey = '';
   renderedQuizKey = null;
+  lastTimeDeltaSeq = store.getState()?.timeDeltaFx?.seq || 0;
   storeUnsub = store.subscribe(syncHud);
   storeEventUnsub = store.onEvent((evt) => {
     if (activeRenderer) activeRenderer.pushEffect(evt);
-    playSfx(evt.type);
+    audio.playSfx(evt.type, evt);
   });
   syncHud(store.getState());
 }
 
 // Quiz actions
+function isAnyModalOpen() {
+  return Boolean(settingsOpen || exitOpen || studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isRankingOpen());
+}
+
 function requestOrderQuiz() {
   const state = store.getState();
-  if (state.phase !== 'playing' || state.paused || state.activeQuiz || studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isRankingOpen()) return;
+  if (state.phase !== 'playing' || state.paused || state.activeQuiz || isAnyModalOpen()) return;
   resetAllInputs();
   store.dispatch({ type: 'OPEN_ORDER_QUIZ' });
+}
+
+function requestTimeQuiz() {
+  const state = store.getState();
+  if (state.phase !== 'playing' || state.paused || state.activeQuiz || isAnyModalOpen()) return;
+  resetAllInputs();
+  store.dispatch({ type: 'OPEN_TIME_QUIZ' });
+}
+
+function requestDash() {
+  const state = store.getState();
+  if (state.phase !== 'playing' || state.paused || state.activeQuiz || isAnyModalOpen()) return;
+  store.dispatch({ type: 'DASH' });
 }
 
 function submitQuizChoice(index) {
@@ -1097,8 +1186,49 @@ rangeBurnGrace.addEventListener('input', () => {
 });
 
 toggleSoundBtn.addEventListener('click', () => {
+  ensureAudio();
   const current = store.getState().settings.soundEnabled;
   store.dispatch({ type: 'UPDATE_SETTINGS', payload: { soundEnabled: !current } });
+});
+
+toggleBgmBtn?.addEventListener('click', () => {
+  ensureAudio();
+  const current = store.getState().settings.bgmEnabled !== false;
+  store.dispatch({ type: 'UPDATE_SETTINGS', payload: { bgmEnabled: !current } });
+});
+
+rangeBgmVol?.addEventListener('input', () => {
+  ensureAudio();
+  store.dispatch({ type: 'UPDATE_SETTINGS', payload: { bgmVolume: Number(rangeBgmVol.value) / 100 } });
+});
+
+btnBgmUpload?.addEventListener('click', () => {
+  ensureAudio();
+  bgmFileInput?.click();
+});
+
+bgmFileInput?.addEventListener('change', () => {
+  const file = bgmFileInput.files?.[0];
+  if (!file) return;
+  const res = audio.setCustomBgmFile(file);
+  if (res.ok) {
+    if (bgmFileName) bgmFileName.textContent = res.name;
+    store.dispatch({ type: 'UPDATE_SETTINGS', payload: { bgmEnabled: true } });
+    showNotice(`배경음악 변경: ${res.name}`, 'success');
+  } else {
+    showNotice(res.error || '음악을 불러오지 못했습니다.', 'danger');
+  }
+  bgmFileInput.value = '';
+});
+
+toggleLabelsBtn?.addEventListener('click', () => {
+  const current = store.getState().settings.showLabels !== false;
+  store.dispatch({ type: 'UPDATE_SETTINGS', payload: { showLabels: !current } });
+});
+
+btnTimeQuiz?.addEventListener('click', () => {
+  ensureAudio();
+  requestTimeQuiz();
 });
 
 for (const btn of touchModeBtns) {
@@ -1271,7 +1401,7 @@ joystickZone.addEventListener('lostpointercapture', (e) => {
   if (e.pointerId === joystickPointerId) releaseJoystick();
 });
 
-// Right-bottom 2 buttons
+// Right-bottom 3-button thumb arc (Order / Dash / Use)
 let usePointerId = null;
 
 function releaseUseButton() {
@@ -1300,6 +1430,13 @@ btnUse.addEventListener('pointercancel', (e) => {
 });
 btnUse.addEventListener('lostpointercapture', (e) => {
   if (e.pointerId === usePointerId) releaseUseButton();
+});
+
+btnDash?.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'pen' && e.buttons === 0) return;
+  e.preventDefault();
+  ensureAudio();
+  requestDash();
 });
 
 btnOrder.addEventListener('pointerdown', (e) => {
@@ -1413,6 +1550,19 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyQ' && !e.repeat && state.phase === 'playing' && !state.paused) {
     ensureAudio();
     requestOrderQuiz();
+    return;
+  }
+
+  if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyK') && !e.repeat && state.phase === 'playing' && !state.paused) {
+    e.preventDefault();
+    ensureAudio();
+    requestDash();
+    return;
+  }
+
+  if (e.code === 'KeyT' && !e.repeat && state.phase === 'playing' && !state.paused) {
+    ensureAudio();
+    requestTimeQuiz();
   }
 });
 
@@ -1435,6 +1585,7 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('blur', resetAllInputs);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) resetAllInputs();
+  syncAudioState(store.getState());
 });
 
 window.addEventListener('resize', () => {
@@ -1481,6 +1632,7 @@ window.__cqsDebug = {
       fps: currentFps,
       renderer: activeRenderer?.getInfo?.() || { mode: activeRenderMode },
       storeAdapter: store.getMeta?.()?.adapter || 'unknown',
+      audio: audio.getBgmInfo(),
     };
   },
 };

@@ -1,5 +1,22 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.3.0 업데이트 — BGM(`bgm-8bit-original.mp3`)·행동 효과음·이름표·손님 보챔·시간 보너스/패널티·대시·시간 연장 퀴즈·점진적 난이도 (`main`)
+
+- **추가/변경 파일**:
+  - `assets/audio/bgm-8bit-original.mp3`: 저장소 루트에 업로드된 BGM 파일을 `assets/audio/` 폴더로 이동(`git mv`).
+  - `audio.js` (신규): `BGM_ASSET_PATH = './assets/audio/bgm-8bit-original.mp3'` 연동, 첫 터치/키 입력 전 `play()`를 절대 호출하지 않는 엄격한 `unlocked` 게이트(태블릿 자동재생 정책 대응), `NotAllowedError`·중복 `play()` 재시도 가드(`playPending`, `playBlockedUntilGesture`), 설정 `소리 (전체)`(`soundEnabled`) 및 `배경음악 (BGM)`(`bgmEnabled`)·볼륨·사용자 파일 업로드 연동, 퀴즈 중 볼륨 덕킹(`0.32×`)·러시타임 가속(`1.12×`), 단일 캐시 노이즈 버퍼 기반 행동 효과음 22종+(`pickup`, `drop`, `plate`, `chop`, `mix`, `cook_start`, `cook_done`, `burn`, `wash`, `serve`, `dash`, `dash_cd`, `new_order`, `customer_impatient`, `expire`, `time_bonus`, `difficulty_up`, `rush`, `quiz_ok`, `quiz_fail`, `trash`, `hint`, `gameover`) 및 오디오 파일 실패 시 절차적 멜로디 폴백.
+  - `kitchen.js`: 비카운터 기능 타일 13종(맵 배치 16개소) `shortLabel` 추가 및 손님 페르소나 6종(`CUSTOMER_PERSONAS`, `pickCustomerPersona`) 정의.
+  - `store.js`: `localStore`·`cloudStore` 공통으로 대시(`DASH`, `0.18s`, `2.85×`, 쿨타임 `3.5s`, 벽 충돌 안전), 시간 연장 퀴즈(`OPEN_TIME_QUIZ`, 1인 첫 시도 `+20s`/재도전 `+12s`/쿨타임 `20s`, 협동 주문 시간 `+15s/+10s` 및 `+30/+15점`), 60초 이하 일반/서빙 퀴즈 첫 시도 `+5s`, 빠른 서빙 시간 보너스(`getServingTimeBonus`: `+10/+6/+3/0s`), 주문 실패 패널티(점수·시간 차감), 손님 보챔 단계(`calm` → `55% warn` → `25% angry`), 점진적 난이도(`Lv.1` → `Lv.4`) 및 설정(`bgmEnabled`, `bgmVolume`, `showLabels`) 추가.
+  - `render2d.js` / `render3d.js`: 모든 재료 상자·조리 기구 위 이름표(`shortLabel`, 설정에서 표시/숨김 토글 가능, 2D 중복 기본 텍스트 제거, 3D는 `resize()` 시 1회 투영으로 60fps 보호), 대기 손님 아바타 3명과 감정 말풍선(`😊`/`😟💦`/`😡💢`), 대시 시안 잔상·스피드링·버스트 파티클 추가.
+  - `index.html`, `style.css`, `game.js`, `version.json` (`4.3.0`): 상단 난이도 배지(`#difficulty-pill`)·`⏱️ 퀴즈 +20초`(`#btn-time-quiz`, 단축키 `T`), 타이머 보너스/패널티 플래시, 주문 카드 손님·말풍선 줄바꿈/흔들림 애니메이션, 태블릿 우하단 3버튼 엄지 아크(`주문 받기`·`⚡ 대시`·`사용하기`, 단축키 `Shift`/`K`), 조이스틱 안내 줄바꿈 정비, `contextmenu` 방지, 설정창 `소리 (전체)`·`배경음악 (BGM)`·볼륨·파일 선택·`재료·기구 이름표` 토글 추가, `window.__cqsDebug.getRenderInfo().audio` 상태 노출.
+- **검증 결과**:
+  - `node --check`: JS 모듈 12개 구문 검사 통과(`SYNTAX_OK`).
+  - `rank_test.mjs`: 39/39 통과, `dom_test.mjs`: 전 항목 통과(`ERRORS: none`).
+  - `v43_test.mjs`: 35/35 통과(`shortLabel` 16개, 난이도 Lv.1→4, 서빙 시간 보너스, 오디오 자동재생 잠금/음소거 연동, 대시 가속·벽 충돌·쿨타임, 시간 연장 퀴즈 첫 시도/재도전/쿨타임, 손님 보챔 1·2단계 및 주문 만료 점수·시간 패널티).
+  - 헤드리스 Chrome(`1000×600`, `has_touch=True`, `verify_v43.py`): 27/27 통과(`assets/audio/bgm-8bit-original.mp3` HTTP 200, 첫 터치 전 `unlocked: false`/`playing: false` → 탭 후 `unlocked: true`/`playing: true`, `PAGE_ERRORS: 0`, `CONSOLE_ERRORS: 0`, `NotAllowedError: 0`, HUD 겹침 0건, 3D/2D 전환·스크린샷 육안 검증 완료).
+
+---
+
 ## v4.2.1 업데이트 — 전체 코드 버그·동시성·UX 점검 및 수정 (`main`)
 
 - **수정 내용**:
