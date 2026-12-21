@@ -30,6 +30,8 @@ import {
   createFirebaseRtdbBackend,
   createMemoryRtdbBackend,
   buildClassroomCsv,
+  computeMvpAwards,
+  buildClassroomMvpEntries,
 } from './store.js';
 import { resolveRankingUnit } from './ranking.js';
 
@@ -142,6 +144,8 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   const monRushBadge = document.getElementById('mon-rush-badge');
   const monStatusBadge = document.getElementById('mon-status-badge');
   const monGroupsGrid = document.getElementById('mon-groups-grid');
+  const monMvpSection = document.getElementById('mon-mvp-section');
+  const monMvpGrid = document.getElementById('mon-mvp-grid');
   const monStudentsBody = document.getElementById('mon-students-body');
   const monRankingSection = document.getElementById('mon-ranking-section');
   const monRankList = document.getElementById('mon-rank-list');
@@ -456,13 +460,21 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       monStudentsBody.appendChild(tr);
     } else {
       for (const m of sortedStudents) {
-        const grpName = snap.groups?.[m.groupId]?.name || m.groupId || '-';
+        const grp = snap.groups?.[m.groupId] || null;
+        const grpName = grp?.name || m.groupId || '-';
+        const grpPlayer = grp?.players?.[m.uid] || null;
         const st = m.stats || {};
         const asked = Number(st.quizAsked) || 0;
         const correct = Number(st.quizCorrect) || 0;
         const wrong = Number(st.quizWrong) || 0;
         const total = asked + wrong;
         const acc = total > 0 ? `${((correct / total) * 100).toFixed(1)}%` : '-';
+        const chopped = Number(st.chopped) || 0;
+        const served = Number(st.served) || 0;
+        const washed = Number(st.washed) || 0;
+        const dashed = Number(st.dashed) || 0;
+        const bonked = Math.max(Number(st.bonked) || 0, Number(grpPlayer?.bonkCount) || 0);
+        const contribText = `손질 ${chopped} · 서빙 ${served} · 설거지 ${washed} · 대시 ${dashed}${bonked > 0 ? ` · 꽈당 ${bonked}` : ''}`;
 
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -470,15 +482,60 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
           <td>${asked}회 (${correct}정답)</td>
           <td>${acc}</td>
           <td>${Number(st.interactions) || 0}회</td>
-          <td>서빙 ${Number(st.served) || 0} · 설거지 ${Number(st.washed) || 0}</td>
+          <td></td>
         `;
         tr.children[0].textContent = grpName;
         tr.children[1].textContent = m.name || '학생';
+        tr.children[5].textContent = contribText;
         monStudentsBody.appendChild(tr);
       }
     }
 
+    renderMonitorMvp(snap);
     renderMonitorRanking(snap);
+  }
+
+  function renderMonitorMvp(snap) {
+    if (!monMvpSection || !monMvpGrid) return;
+    if (snap?.meta?.status !== 'finished') {
+      monMvpSection.classList.add('hidden');
+      monMvpGrid.innerHTML = '';
+      return;
+    }
+    const awards = computeMvpAwards(buildClassroomMvpEntries(snap), { mode: 'coop' });
+    monMvpGrid.innerHTML = '';
+    monMvpSection.classList.toggle('hidden', awards.length === 0);
+    for (const award of awards) {
+      const card = document.createElement('article');
+      card.className = 'mvp-card';
+      card.dataset.award = award.key;
+
+      const title = document.createElement('div');
+      title.className = 'mvp-title';
+      title.textContent = award.fullTitle;
+      card.appendChild(title);
+
+      const winRow = document.createElement('div');
+      winRow.className = 'mvp-winner-row';
+      const winner = document.createElement('span');
+      winner.className = 'mvp-winner';
+      winner.textContent = award.winnerLabel;
+      winRow.appendChild(winner);
+      if (award.winnerGroupLabel) {
+        const gTag = document.createElement('span');
+        gTag.className = 'mvp-group-tag';
+        gTag.textContent = award.winnerGroupLabel;
+        winRow.appendChild(gTag);
+      }
+      card.appendChild(winRow);
+
+      const metric = document.createElement('div');
+      metric.className = 'mvp-metric';
+      metric.textContent = award.detail;
+      card.appendChild(metric);
+
+      monMvpGrid.appendChild(card);
+    }
   }
 
   // ---------------- Team Ranking registration (teacher monitor, round end) ----------------
@@ -1016,6 +1073,8 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     monRankDrafts.clear();
     if (monRankingSection) monRankingSection.classList.add('hidden');
     if (monRankList) monRankList.innerHTML = '';
+    if (monMvpSection) monMvpSection.classList.add('hidden');
+    if (monMvpGrid) monMvpGrid.innerHTML = '';
     setMonRankStatus('팀명·팀원을 확인한 뒤 등록해 주세요.', 'muted');
     monitorOverlay.classList.add('hidden');
     monitorOpen = false;

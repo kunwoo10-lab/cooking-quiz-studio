@@ -25,6 +25,10 @@ import {
   MAX_ORDERS,
   DEFAULT_PLAYER_ID,
   DIFFICULTY_PRESETS,
+  getComboMultiplier,
+  isFeverCombo,
+  computeMvpAwards,
+  buildClassroomMvpEntries,
 } from './store.js';
 import { createRenderer2D } from './render2d.js';
 import { createRenderer3D } from './render3d.js';
@@ -59,6 +63,7 @@ let currentFps = 60;
 
 // DOM references
 const bodyEl = document.body;
+const feverEdgeGlow = document.getElementById('fever-edge-glow');
 const ordersContainer = document.getElementById('orders-container');
 const comboBadge = document.getElementById('combo-badge');
 const speedBuffBadge = document.getElementById('speed-buff-badge');
@@ -178,6 +183,10 @@ const statServed = document.getElementById('stat-served');
 const statCombo = document.getElementById('stat-combo');
 const statQuiz = document.getElementById('stat-quiz');
 const statWashed = document.getElementById('stat-washed');
+const gameoverMvpSection = document.getElementById('gameover-mvp-section');
+const gameoverMvpTitle = document.getElementById('gameover-mvp-title');
+const gameoverMvpSub = document.getElementById('gameover-mvp-sub');
+const gameoverMvpGrid = document.getElementById('gameover-mvp-grid');
 const btnRestart = document.getElementById('btn-restart');
 const btnToTitle = document.getElementById('btn-to-title');
 const gameoverRankTeam = document.getElementById('gameover-rank-team');
@@ -346,6 +355,8 @@ function syncAudioState(state) {
     paused: Boolean(state?.paused),
     quizOpen: Boolean(state?.activeQuiz),
     rush: Boolean(state?.isRushTime),
+    fever: Boolean(state?.phase === 'playing' && isFeverCombo(state?.combo)),
+    combo: state?.phase === 'playing' ? (Number(state?.combo) || 0) : 0,
     soundEnabled: s.soundEnabled !== false,
     bgmEnabled: s.bgmEnabled !== false,
     volume: typeof s.bgmVolume === 'number' ? s.bgmVolume : 0.45,
@@ -894,14 +905,88 @@ async function submitGameOverRanking() {
   }
 }
 
+let lastMvpRenderKey = '';
+
+function renderGameOverMvp(state) {
+  if (!gameoverMvpSection || !gameoverMvpGrid) return;
+  const meta = store.getMeta?.() || {};
+  const isCoop = meta.adapter === 'cloudStore';
+  let awards = [];
+  if (isCoop) {
+    const snap = store.getRoomSnapshot?.() || {};
+    const entries = buildClassroomMvpEntries(snap, {
+      groupId: meta.groupId,
+      localUid: snap.localUid || state.localPlayerId,
+      localFallbackStats: state.localPlayerStats,
+    });
+    awards = computeMvpAwards(entries, { mode: 'coop' });
+    if (gameoverMvpTitle) gameoverMvpTitle.textContent = '🏅 우리 모둠 재미 칭호 (MVP)';
+    if (gameoverMvpSub) gameoverMvpSub.textContent = '1회 이상 기록된 항목 자동 수여';
+  } else {
+    const player = state.players[state.localPlayerId || DEFAULT_PLAYER_ID] || Object.values(state.players)[0];
+    const rawStats = player?.stats || {};
+    const soloStats = {
+      chopped: Number(rawStats.chopped) || 0,
+      washed: Math.max(Number(rawStats.washed) || 0, Number(state.washedCount) || 0),
+      served: Math.max(Number(rawStats.served) || 0, Number(state.servedCount) || 0),
+      dashed: Number(rawStats.dashed) || 0,
+      quizCorrect: Math.max(Number(rawStats.quizCorrect) || 0, Number(state.quizStats?.correct) || 0),
+      bonked: 0,
+    };
+    awards = computeMvpAwards([
+      { id: player?.id || DEFAULT_PLAYER_ID, name: player?.name || '나', color: player?.color || '#D95B38', stats: soloStats },
+    ], { mode: 'solo', maxAwards: 2 });
+    if (gameoverMvpTitle) gameoverMvpTitle.textContent = '🏅 나의 대표 칭호';
+    if (gameoverMvpSub) gameoverMvpSub.textContent = '이번 영업 기록으로 획득한 대표 칭호';
+  }
+
+  const key = `${isCoop ? 'coop' : 'solo'}:${awards.map((a) => `${a.key}:${a.winnerLabel}:${a.detail}`).join('|')}`;
+  if (key === lastMvpRenderKey) return;
+  lastMvpRenderKey = key;
+
+  gameoverMvpGrid.innerHTML = '';
+  gameoverMvpSection.classList.toggle('hidden', awards.length === 0);
+  for (const award of awards) {
+    const card = document.createElement('article');
+    card.className = 'mvp-card';
+    card.dataset.award = award.key;
+
+    const title = document.createElement('div');
+    title.className = 'mvp-title';
+    title.textContent = award.fullTitle;
+    card.appendChild(title);
+
+    if (isCoop) {
+      const winRow = document.createElement('div');
+      winRow.className = 'mvp-winner-row';
+      const winner = document.createElement('span');
+      winner.className = 'mvp-winner';
+      winner.textContent = award.winnerLabel;
+      winRow.appendChild(winner);
+      card.appendChild(winRow);
+    }
+
+    const metric = document.createElement('div');
+    metric.className = 'mvp-metric';
+    metric.textContent = award.detail;
+    card.appendChild(metric);
+
+    gameoverMvpGrid.appendChild(card);
+  }
+}
+
 function syncGameOver(state) {
   if (state.phase !== 'gameover') {
     gameoverModal.classList.add('hidden');
     lastPreparedGameOverKey = null;
+    lastMvpRenderKey = '';
+    if (gameoverMvpSection) gameoverMvpSection.classList.add('hidden');
+    if (gameoverMvpGrid) gameoverMvpGrid.innerHTML = '';
     return;
   }
   gameoverModal.classList.remove('hidden');
   prepareGameOverRanking(state);
+  renderGameOverMvp(state);
   const starCount = state.score >= 800 ? 3 : state.score >= 420 ? 2 : state.score >= 120 ? 1 : 0;
   gameoverStars.textContent = '★'.repeat(starCount) + '☆'.repeat(3 - starCount);
   finalScore.textContent = `${state.score.toLocaleString()}점`;
@@ -959,12 +1044,23 @@ function syncHud(state) {
     }
   }
 
-  if (state.combo >= 2 && state.phase === 'playing') {
+  const combo = Number(state.combo) || 0;
+  const isFever = state.phase === 'playing' && isFeverCombo(combo);
+  const comboMult = getComboMultiplier(combo);
+  if (combo >= 2 && state.phase === 'playing') {
     comboBadge.classList.remove('hidden');
-    comboBadge.textContent = `${state.combo}콤보! (+${Math.min(state.combo - 1, 5) * 20}점)`;
+    comboBadge.classList.toggle('fever-active', isFever);
+    comboBadge.textContent = isFever
+      ? `🔥 ${combo}콤보 FEVER! ×${comboMult.toFixed(1)}`
+      : `${combo}콤보! ×${comboMult.toFixed(1)}`;
   } else {
     comboBadge.classList.add('hidden');
+    comboBadge.classList.remove('fever-active');
   }
+  if (feverEdgeGlow) {
+    feverEdgeGlow.classList.toggle('hidden', !isFever);
+  }
+  bodyEl.classList.toggle('fever-active', isFever);
 
   const player = state.players[state.localPlayerId || DEFAULT_PLAYER_ID] || Object.values(state.players)[0];
   if (player && player.speedBuffTimer > 0 && state.phase === 'playing') {

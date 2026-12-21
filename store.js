@@ -123,6 +123,231 @@ export function getServingTimeBonus(ratio) {
   return 0;
 }
 
+export const FEVER_COMBO_THRESHOLD = 3;
+
+export function getComboMultiplier(combo) {
+  const c = Math.max(0, Math.floor(Number(combo) || 0));
+  if (c >= 5) return 2.0;
+  if (c >= 3) return 1.5;
+  if (c >= 2) return 1.2;
+  return 1.0;
+}
+
+export function isFeverCombo(combo) {
+  return Math.max(0, Math.floor(Number(combo) || 0)) >= FEVER_COMBO_THRESHOLD;
+}
+
+function makeEmptyActionStats() {
+  return {
+    chopped: 0,
+    washed: 0,
+    served: 0,
+    dashed: 0,
+    quizCorrect: 0,
+    bonked: 0,
+  };
+}
+
+export const MVP_TITLE_SPECS = [
+  {
+    key: 'chop',
+    emoji: '🔪',
+    title: '칼질 장인',
+    fullTitle: '🔪 칼질 장인',
+    soloAllowed: true,
+    getValue: (s) => Number(s?.chopped) || 0,
+    formatDetail: (_s, v) => `손질 ${v}회`,
+  },
+  {
+    key: 'quiz',
+    emoji: '🧠',
+    title: '사회 박사',
+    fullTitle: '🧠 사회 박사',
+    soloAllowed: true,
+    getValue: (s) => Number(s?.quizCorrect) || 0,
+    formatDetail: (_s, v) => `퀴즈 정답 ${v}회`,
+  },
+  {
+    key: 'wash',
+    emoji: '🫧',
+    title: '설거지 요정',
+    fullTitle: '🫧 설거지 요정',
+    soloAllowed: true,
+    getValue: (s) => Number(s?.washed) || 0,
+    formatDetail: (_s, v) => `설거지 ${v}회`,
+  },
+  {
+    key: 'lightning',
+    emoji: '🏃‍♂️',
+    title: '번개 셰프',
+    fullTitle: '🏃‍♂️ 번개 셰프',
+    soloAllowed: true,
+    getValue: (s) => (Number(s?.dashed) || 0) + (Number(s?.served) || 0),
+    formatDetail: (s, v, tied) => (tied ? `대시·서빙 ${v}회` : `대시 ${Number(s?.dashed) || 0} · 서빙 ${Number(s?.served) || 0}`),
+  },
+  {
+    key: 'bonk',
+    emoji: '💥',
+    title: '오늘의 꽈당왕',
+    fullTitle: '💥 오늘의 꽈당왕',
+    soloAllowed: false,
+    getValue: (s) => Number(s?.bonked) || 0,
+    formatDetail: (_s, v) => `충돌 ${v}회`,
+  },
+];
+
+function normalizeActionStatsInput(raw) {
+  const s = raw || {};
+  return {
+    chopped: Math.max(0, Math.floor(Number(s.chopped) || 0)),
+    washed: Math.max(0, Math.floor(Number(s.washed) || 0)),
+    served: Math.max(0, Math.floor(Number(s.served) || 0)),
+    dashed: Math.max(0, Math.floor(Number(s.dashed) || 0)),
+    quizCorrect: Math.max(0, Math.floor(Number(s.quizCorrect) || 0)),
+    bonked: Math.max(0, Math.floor(Number(s.bonked) || 0)),
+  };
+}
+
+export function computeMvpAwards(entries = [], options = {}) {
+  const mode = options.mode === 'solo' ? 'solo' : 'coop';
+  const maxAwards = Number.isInteger(options.maxAwards)
+    ? options.maxAwards
+    : (mode === 'solo' ? 2 : MVP_TITLE_SPECS.length);
+
+  const normalized = (Array.isArray(entries) ? entries : [])
+    .filter(Boolean)
+    .map((e, idx) => ({
+      id: e.id || `p${idx}`,
+      name: e.name || '셰프',
+      color: e.color || '#D95B38',
+      groupName: e.groupName || '',
+      stats: normalizeActionStatsInput(e.stats),
+    }));
+
+  if (normalized.length === 0 || maxAwards <= 0) return [];
+
+  if (mode === 'solo') {
+    const entry = normalized[0];
+    return MVP_TITLE_SPECS
+      .map((spec, orderIdx) => ({
+        spec,
+        orderIdx,
+        value: spec.getValue(entry.stats),
+      }))
+      .filter((item) => item.spec.soloAllowed && item.value >= 1)
+      .sort((a, b) => (b.value - a.value) || (a.orderIdx - b.orderIdx))
+      .slice(0, maxAwards)
+      .map(({ spec, value }) => ({
+        key: spec.key,
+        emoji: spec.emoji,
+        title: spec.title,
+        fullTitle: spec.fullTitle,
+        value,
+        detail: spec.formatDetail(entry.stats, value, false),
+        winnerLabel: entry.name,
+        winnerGroupLabel: entry.groupName,
+        winners: [{ id: entry.id, name: entry.name, color: entry.color, groupName: entry.groupName }],
+      }));
+  }
+
+  const awards = [];
+  for (const spec of MVP_TITLE_SPECS) {
+    let maxVal = 0;
+    for (const e of normalized) {
+      const val = spec.getValue(e.stats);
+      if (val > maxVal) maxVal = val;
+    }
+    if (maxVal < 1) continue;
+    const winners = normalized.filter((e) => spec.getValue(e.stats) === maxVal);
+    let winnerLabel = winners[0].name;
+    if (winners.length === 2) {
+      winnerLabel = `${winners[0].name}, ${winners[1].name}`;
+    } else if (winners.length >= 3) {
+      winnerLabel = `${winners[0].name} 외 ${winners.length - 1}명`;
+    }
+    const groupSet = new Set(winners.map((w) => w.groupName).filter(Boolean));
+    const winnerGroupLabel = groupSet.size === 1 ? Array.from(groupSet)[0] : '';
+    awards.push({
+      key: spec.key,
+      emoji: spec.emoji,
+      title: spec.title,
+      fullTitle: spec.fullTitle,
+      value: maxVal,
+      detail: spec.formatDetail(winners[0].stats, maxVal, winners.length > 1),
+      winnerLabel,
+      winnerGroupLabel,
+      winners: winners.map((w) => ({ id: w.id, name: w.name, color: w.color, groupName: w.groupName })),
+    });
+  }
+  return awards.slice(0, maxAwards);
+}
+
+export function buildClassroomMvpEntries(roomSnapshot, { groupId = null, localUid = null, localFallbackStats = null } = {}) {
+  const snap = roomSnapshot || {};
+  const membersMap = snap.members && typeof snap.members === 'object' ? snap.members : {};
+  const groupsMap = snap.groups && typeof snap.groups === 'object' ? snap.groups : {};
+  const entryByUid = new Map();
+
+  for (const [uid, m] of Object.entries(membersMap)) {
+    if (!m || m.role !== 'student') continue;
+    const gid = m.groupId || null;
+    if (groupId && gid !== groupId) continue;
+    const grp = gid ? groupsMap[gid] : null;
+    const grpPlayer = grp?.players?.[uid] || null;
+    const st = m.stats || {};
+    const stats = normalizeActionStatsInput({
+      ...st,
+      bonked: Math.max(Number(st.bonked) || 0, Number(grpPlayer?.bonkCount) || 0),
+    });
+    entryByUid.set(uid, {
+      id: uid,
+      name: m.name || grpPlayer?.name || '학생',
+      color: m.color || grpPlayer?.color || '#D95B38',
+      groupId: gid,
+      groupName: grp?.name || gid || '',
+      stats,
+    });
+  }
+
+  for (const [gid, grp] of Object.entries(groupsMap)) {
+    if (groupId && gid !== groupId) continue;
+    if (!grp || !grp.players || typeof grp.players !== 'object') continue;
+    for (const [uid, p] of Object.entries(grp.players)) {
+      if (!p || entryByUid.has(uid)) continue;
+      entryByUid.set(uid, {
+        id: uid,
+        name: p.name || '학생',
+        color: p.color || '#D95B38',
+        groupId: gid,
+        groupName: grp.name || gid || '',
+        stats: normalizeActionStatsInput({ bonked: Number(p.bonkCount) || 0 }),
+      });
+    }
+  }
+
+  if (localUid && localFallbackStats) {
+    const fb = normalizeActionStatsInput(localFallbackStats);
+    const existing = entryByUid.get(localUid);
+    if (existing) {
+      for (const k of Object.keys(existing.stats)) {
+        existing.stats[k] = Math.max(existing.stats[k], fb[k]);
+      }
+    } else if (!groupId || groupsMap[groupId]?.players?.[localUid]) {
+      const grp = groupId ? groupsMap[groupId] : null;
+      entryByUid.set(localUid, {
+        id: localUid,
+        name: grp?.players?.[localUid]?.name || '나',
+        color: grp?.players?.[localUid]?.color || '#D95B38',
+        groupId: groupId || null,
+        groupName: grp?.name || groupId || '',
+        stats: fb,
+      });
+    }
+  }
+
+  return Array.from(entryByUid.values());
+}
+
 export const DEFAULT_PLAYER_ID = 'p1';
 
 export const DIFFICULTY_PRESETS = {
@@ -272,6 +497,7 @@ function makePlayer(id, spawn, name = '셰프') {
     stunUntil: 0,
     stunImmuneUntil: 0,
     knockbackSeq: 0,
+    stats: makeEmptyActionStats(),
   };
 }
 
@@ -315,6 +541,7 @@ function createFreshWorld(settings, highScore, activeUnitIds = DEFAULT_ACTIVE_UN
     score: 0,
     highScore,
     combo: 0,
+    isFever: false,
     maxCombo: 0,
     servedCount: 0,
     expiredCount: 0,
@@ -577,6 +804,9 @@ export function createLocalStore(options = {}) {
       station.item = makeIngredient(station.item.id, rule.nextState);
       station.progress = 0;
       player.workingStationKey = null;
+      if (player?.stats) {
+        player.stats.chopped = (Number(player.stats.chopped) || 0) + 1;
+      }
       emit({
         type: 'chop_done',
         x: station.col + 0.5,
@@ -636,6 +866,9 @@ export function createLocalStore(options = {}) {
       station.dirtyCount -= 1;
       station.washProgress = 0;
       state.washedCount += 1;
+      if (player?.stats) {
+        player.stats.washed = (Number(player.stats.washed) || 0) + 1;
+      }
       const plateStack = findStationByType(state, 'plates');
       if (plateStack) {
         plateStack.plateCount += 1;
@@ -668,14 +901,19 @@ export function createLocalStore(options = {}) {
 
     state.combo += 1;
     state.maxCombo = Math.max(state.maxCombo, state.combo);
+    state.isFever = isFeverCombo(state.combo);
     state.servedCount += 1;
+    if (player?.stats) {
+      player.stats.served = (Number(player.stats.served) || 0) + 1;
+    }
 
     const ratio = Math.max(0, order.timeLeft) / Math.max(1, order.timeLimit);
     const tip = Math.round(ratio * 35);
     const timeBonus = getServingTimeBonus(ratio);
-    const comboBonus = Math.min(state.combo - 1, 5) * 20;
-    const rawTotal = order.baseScore + tip + comboBonus + (order.bonusScore || 0) + extraQuizBonus;
-    const finalPoints = state.isRushTime ? Math.round(rawTotal * RUSH_MULTIPLIER) : rawTotal;
+    const comboMult = getComboMultiplier(state.combo);
+    const baseTotal = order.baseScore + tip + (order.bonusScore || 0) + extraQuizBonus;
+    const totalMult = comboMult * (state.isRushTime ? RUSH_MULTIPLIER : 1.0);
+    const finalPoints = Math.round(baseTotal * totalMult);
     state.score += finalPoints;
 
     if (timeBonus > 0) {
@@ -688,7 +926,9 @@ export function createLocalStore(options = {}) {
     // Return plate as dirty after delay to keep conservation invariant
     state.pendingDirtyPlates.push({ timer: DIRTY_RETURN_DELAY });
 
-    const comboText = state.combo > 1 ? ` · ${state.combo}콤보!` : '';
+    const comboText = state.isFever
+      ? ` · 🔥 ${state.combo}콤보 FEVER ×${comboMult.toFixed(1)}`
+      : (state.combo >= 2 ? ` · ${state.combo}콤보 ×${comboMult.toFixed(1)}` : '');
     const rushText = state.isRushTime ? ' (러시 ×1.5)' : '';
     const timeText = timeBonus > 0 ? ` · ⏱️+${timeBonus}초` : '';
     showToast(`${recipe.name} 서빙! +${finalPoints}점${timeText}${comboText}${rushText}`, 'success', 2.4);
@@ -698,9 +938,11 @@ export function createLocalStore(options = {}) {
       y: station.row + 0.5,
       points: finalPoints,
       combo: state.combo,
+      comboMultiplier: comboMult,
+      fever: state.isFever,
       timeBonus,
       text: `+${finalPoints}점${timeBonus > 0 ? ` · +${timeBonus}초` : ''}`,
-      color: state.isRushTime ? '#E87A24' : '#3B9A62',
+      color: state.isRushTime ? '#E87A24' : (state.isFever ? '#F59E0B' : '#3B9A62'),
     });
     if (timeBonus > 0) {
       emit({ type: 'time_bonus', delta: timeBonus, x: station.col + 0.5, y: station.row + 0.5 });
@@ -723,8 +965,24 @@ export function createLocalStore(options = {}) {
 
     const recipe = matchPlateToRecipe(held.contents);
     if (!recipe) {
-      showToast('주문 가능한 레시피가 아직 완성되지 않았어요.', 'warn', 2.0);
-      emit({ type: 'hint', x: station.col + 0.5, y: station.row + 0.5 });
+      const hadCombo = state.combo > 0;
+      state.combo = 0;
+      state.isFever = false;
+      showToast(
+        hadCombo
+          ? '잘못된 요리예요! 콤보가 초기화되었어요.'
+          : '주문 가능한 레시피가 아직 완성되지 않았어요.',
+        'warn',
+        2.2,
+      );
+      emit({
+        type: 'wrong_serve',
+        x: station.col + 0.5,
+        y: station.row + 0.5,
+        comboBroken: hadCombo,
+        text: hadCombo ? '콤보 초기화!' : undefined,
+        color: '#C83E37',
+      });
       return;
     }
 
@@ -740,8 +998,24 @@ export function createLocalStore(options = {}) {
     }
 
     if (orderIdx === -1) {
-      showToast(`현재 주문에 '${recipe.name}'가 없어요.`, 'warn', 2.0);
-      emit({ type: 'hint', x: station.col + 0.5, y: station.row + 0.5 });
+      const hadCombo = state.combo > 0;
+      state.combo = 0;
+      state.isFever = false;
+      showToast(
+        hadCombo
+          ? `현재 주문에 '${recipe.name}'가 없어요! 콤보가 초기화되었어요.`
+          : `현재 주문에 '${recipe.name}'가 없어요.`,
+        'warn',
+        2.2,
+      );
+      emit({
+        type: 'wrong_serve',
+        x: station.col + 0.5,
+        y: station.row + 0.5,
+        comboBroken: hadCombo,
+        text: hadCombo ? '콤보 초기화!' : undefined,
+        color: '#C83E37',
+      });
       return;
     }
 
@@ -1151,6 +1425,9 @@ export function createLocalStore(options = {}) {
         player.dashDirY = dy;
         player.dashTimer = DASH_DURATION;
         player.dashCooldown = DASH_COOLDOWN;
+        if (player.stats) {
+          player.stats.dashed = (Number(player.stats.dashed) || 0) + 1;
+        }
         emit({ type: 'dash', x: player.x, y: player.y, dx, dy });
         notify();
         break;
@@ -1250,6 +1527,9 @@ export function createLocalStore(options = {}) {
         state.quizStats.correct += 1;
 
         const targetPlayer = state.players[aq.pendingServe?.actorId || actorId] || state.players[DEFAULT_PLAYER_ID];
+        if (targetPlayer?.stats) {
+          targetPlayer.stats.quizCorrect = (Number(targetPlayer.stats.quizCorrect) || 0) + 1;
+        }
         if (aq.firstTryCorrect) {
           state.quizStats.firstTryCorrect += 1;
           aq.earnedBonusScore = aq.mode === 'time' ? 0 : QUIZ_BONUS_SCORE;
@@ -1622,6 +1902,7 @@ export function createLocalStore(options = {}) {
         state.orders.splice(i, 1);
         state.expiredCount += 1;
         state.combo = 0;
+        state.isFever = false;
         state.score = Math.max(0, state.score - diff.expireScorePenalty);
         state.timeLeft = Math.max(0, state.timeLeft - diff.expireTimePenalty);
         timeDeltaSeq += 1;
@@ -1819,6 +2100,7 @@ function buildInitialGroupState(groupId, groupName, existingPlayers = null, sett
         knockbackX: 0,
         knockbackY: 0,
         knockbackSeq: 0,
+        bonkCount: 0,
         updatedAt: now,
       };
     });
@@ -1875,6 +2157,7 @@ function normalizeGroupForTx(rawGroup) {
         knockbackX: Number(p.knockbackX) || 0,
         knockbackY: Number(p.knockbackY) || 0,
         knockbackSeq: Number(p.knockbackSeq) || 0,
+        bonkCount: Number(p.bonkCount) || 0,
       };
     }
   }
@@ -1914,6 +2197,9 @@ function ensurePlayerStats(member) {
   member.stats.interactions = Number(member.stats.interactions) || 0;
   member.stats.served = Number(member.stats.served) || 0;
   member.stats.washed = Number(member.stats.washed) || 0;
+  member.stats.chopped = Number(member.stats.chopped) || 0;
+  member.stats.dashed = Number(member.stats.dashed) || 0;
+  member.stats.bonked = Number(member.stats.bonked) || 0;
   return member.stats;
 }
 
@@ -2157,7 +2443,10 @@ export function createCloudStore(options = {}) {
   let holdSyncAccum = 0;
   let leaderTickAccum = 0;
   let dashCollisionInFlight = false;
-  let pendingStatsPatch = { interactions: 0, served: 0, washed: 0 };
+  let pendingStatsPatch = { interactions: 0, served: 0, washed: 0, chopped: 0, dashed: 0, bonked: 0 };
+  let localRoundStats = makeEmptyActionStats();
+  let lastSyncedBonkCount = 0;
+  let activeRoundStartAt = 0;
   let statsFlushTimer = 0;
   let lastRushEmitted = false;
   let lastGameOverEmitted = false;
@@ -2168,7 +2457,14 @@ export function createCloudStore(options = {}) {
     classroomMode: true,
     roomQuizTitle: '',
     roomQuizCount: 0,
+    localPlayerStats: makeEmptyActionStats(),
   };
+
+  function bumpLocalRoundStat(key, delta = 1) {
+    if (!delta || !(key in localRoundStats)) return;
+    localRoundStats[key] = (Number(localRoundStats[key]) || 0) + delta;
+    state.localPlayerStats = { ...localRoundStats };
+  }
 
   function syncRoomQuizInfo() {
     state.roomQuizTitle = roomQuizSet?.title || '';
@@ -2215,6 +2511,7 @@ export function createCloudStore(options = {}) {
       pA.moving = false;
       pA.stunUntil = stunUntil;
       pA.stunImmuneUntil = immuneUntil;
+      pA.bonkCount = (Number(pA.bonkCount) || 0) + 1;
       pA.updatedAt = now;
 
       pB.x = Number(targetPos.x.toFixed(3));
@@ -2225,6 +2522,7 @@ export function createCloudStore(options = {}) {
       pB.knockbackX = Number(kbX.toFixed(3));
       pB.knockbackY = Number(kbY.toFixed(3));
       pB.knockbackSeq = (Number(pB.knockbackSeq) || 0) + 1;
+      pB.bonkCount = (Number(pB.bonkCount) || 0) + 1;
       pB.updatedAt = now;
 
       group.lastEvent = {
@@ -2304,6 +2602,7 @@ export function createCloudStore(options = {}) {
     state.pendingDirtyPlates = norm.pendingDirtyPlates;
     state.score = norm.score;
     state.combo = norm.combo;
+    state.isFever = isFeverCombo(norm.combo);
     state.maxCombo = norm.maxCombo;
     state.servedCount = norm.servedCount;
     state.expiredCount = norm.expiredCount;
@@ -2319,6 +2618,17 @@ export function createCloudStore(options = {}) {
       const remoteStunUntil = Number(p.stunUntil) || 0;
       const remoteImmuneUntil = Number(p.stunImmuneUntil) || 0;
       const remoteKbSeq = Number(p.knockbackSeq) || 0;
+      const remoteBonkCount = Number(p.bonkCount) || 0;
+
+      if (uid === localUid) {
+        if (remoteBonkCount > lastSyncedBonkCount) {
+          const delta = remoteBonkCount - lastSyncedBonkCount;
+          lastSyncedBonkCount = remoteBonkCount;
+          pendingStatsPatch.bonked += delta;
+          localRoundStats.bonked = Math.max(localRoundStats.bonked, remoteBonkCount);
+          state.localPlayerStats = { ...localRoundStats };
+        }
+      }
 
       if (uid === localUid && prev) {
         const nextStunUntil = Math.max(prev.stunUntil || 0, remoteStunUntil);
@@ -2337,6 +2647,7 @@ export function createCloudStore(options = {}) {
           stunImmuneUntil: nextImmuneUntil,
           stunTimer: nextStunTimer,
           knockbackSeq: prev.knockbackSeq || 0,
+          bonkCount: remoteBonkCount,
         };
         if (state.phase === 'playing' && remoteKbSeq > (prev.knockbackSeq || 0)) {
           mergedLocal.knockbackSeq = remoteKbSeq;
@@ -2366,6 +2677,7 @@ export function createCloudStore(options = {}) {
           stunImmuneUntil: remoteImmuneUntil,
           stunTimer: remoteStunUntil > now ? (remoteStunUntil - now) / 1000 : 0,
           knockbackSeq: remoteKbSeq,
+          bonkCount: remoteBonkCount,
         };
       } else {
         nextPlayers[uid] = {
@@ -2381,6 +2693,7 @@ export function createCloudStore(options = {}) {
           stunImmuneUntil: remoteImmuneUntil,
           stunTimer: remoteStunUntil > now ? (remoteStunUntil - now) / 1000 : 0,
           knockbackSeq: remoteKbSeq,
+          bonkCount: remoteBonkCount,
         };
       }
     }
@@ -2409,6 +2722,8 @@ export function createCloudStore(options = {}) {
 
     if (roomMeta.status === 'playing') {
       if (role === 'student' && state.phase !== 'playing') {
+        const roundStart = Number(roomMeta.startAt) || 0;
+        const isNewRound = roundStart !== activeRoundStartAt;
         lastRushEmitted = false;
         lastGameOverEmitted = false;
         dashCollisionInFlight = false;
@@ -2423,7 +2738,15 @@ export function createCloudStore(options = {}) {
         state.quizStats = { asked: 0, correct: 0, firstTryCorrect: 0, wrongAttempts: 0 };
         state.usedQuizIds = [];
         state.washedCount = 0;
-        pendingStatsPatch = { interactions: 0, served: 0, washed: 0 };
+        if (isNewRound) {
+          activeRoundStartAt = roundStart;
+          state.combo = 0;
+          state.isFever = false;
+          lastSyncedBonkCount = 0;
+          localRoundStats = makeEmptyActionStats();
+          state.localPlayerStats = makeEmptyActionStats();
+          pendingStatsPatch = { interactions: 0, served: 0, washed: 0, chopped: 0, dashed: 0, bonked: 0 };
+        }
         // Snap local player to synchronized spawn & reset movement/dash/buff/stun flags
         const p = roomGroups?.[myGroupId]?.players?.[localUid];
         if (state.players[localUid]) {
@@ -2472,6 +2795,12 @@ export function createCloudStore(options = {}) {
       }
     } else if (roomMeta.status === 'lobby') {
       dashCollisionInFlight = false;
+      activeRoundStartAt = 0;
+      lastSyncedBonkCount = 0;
+      localRoundStats = makeEmptyActionStats();
+      state.localPlayerStats = makeEmptyActionStats();
+      state.combo = 0;
+      state.isFever = false;
       state.phase = 'title';
       state.activeQuiz = null;
     }
@@ -2480,9 +2809,9 @@ export function createCloudStore(options = {}) {
   async function flushMemberStats() {
     if (!roomCode || !localUid) return;
     const p = pendingStatsPatch;
-    if (!p.interactions && !p.served && !p.washed) return;
+    if (!p.interactions && !p.served && !p.washed && !p.chopped && !p.dashed && !p.bonked) return;
     const snapshotPatch = { ...p };
-    pendingStatsPatch = { interactions: 0, served: 0, washed: 0 };
+    pendingStatsPatch = { interactions: 0, served: 0, washed: 0, chopped: 0, dashed: 0, bonked: 0 };
 
     await backend.runTransaction(`rooms/${roomCode}/members/${localUid}/stats`, (cur) => {
       const next = cur ? { ...cur } : {};
@@ -2493,6 +2822,9 @@ export function createCloudStore(options = {}) {
       next.interactions = (Number(next.interactions) || 0) + snapshotPatch.interactions;
       next.served = (Number(next.served) || 0) + snapshotPatch.served;
       next.washed = (Number(next.washed) || 0) + snapshotPatch.washed;
+      next.chopped = (Number(next.chopped) || 0) + snapshotPatch.chopped;
+      next.dashed = (Number(next.dashed) || 0) + snapshotPatch.dashed;
+      next.bonked = (Number(next.bonked) || 0) + snapshotPatch.bonked;
       return next;
     });
   }
@@ -2508,6 +2840,9 @@ export function createCloudStore(options = {}) {
       next.interactions = Number(next.interactions) || 0;
       next.served = Number(next.served) || 0;
       next.washed = Number(next.washed) || 0;
+      next.chopped = Number(next.chopped) || 0;
+      next.dashed = Number(next.dashed) || 0;
+      next.bonked = Number(next.bonked) || 0;
       return next;
     });
   }
@@ -2519,7 +2854,7 @@ export function createCloudStore(options = {}) {
     if (!station || !player) return { changed: false };
     const held = player.heldItem;
     const evtId = `${now}-${Math.random().toString(36).slice(2, 6)}`;
-    let outcome = { changed: false, toast: null, event: null, stat: { interactions: 0, served: 0, washed: 0 } };
+    let outcome = { changed: false, toast: null, event: null, stat: { interactions: 0, served: 0, washed: 0, chopped: 0 } };
 
     function setEvent(evt) {
       group.lastEvent = { ...evt, id: evtId, at: now };
@@ -2535,6 +2870,7 @@ export function createCloudStore(options = {}) {
         if (station.progress >= 1) {
           station.item = makeIngredient(station.item.id, rule.nextState);
           station.progress = 0;
+          outcome.stat.chopped += 1;
           setEvent({ type: 'chop_done', x: station.col + 0.5, y: station.row + 0.5, text: `${getItemDisplayName(station.item)} 완성!`, color: '#4CA95F' });
         } else {
           setEvent({ type: 'chop', x: station.col + 0.5, y: station.row + 0.5, itemId: station.item.id });
@@ -2790,7 +3126,23 @@ export function createCloudStore(options = {}) {
         if (allowServeQuiz) break;
         if (!held || held.kind !== 'plate' || held.dirty || held.contents.length === 0) break;
         const recipe = matchPlateToRecipe(held.contents);
-        if (!recipe) break;
+        if (!recipe) {
+          const hadCombo = group.combo > 0;
+          outcome.toast = {
+            text: hadCombo
+              ? '잘못된 요리예요! 콤보가 초기화되었어요.'
+              : '주문 가능한 레시피가 아직 완성되지 않았어요.',
+            tone: 'warn',
+          };
+          if (hadCombo) {
+            group.combo = 0;
+            outcome.changed = true;
+            setEvent({ type: 'wrong_serve', x: station.col + 0.5, y: station.row + 0.5, comboBroken: true, text: '콤보 초기화!', color: '#C83E37' });
+          } else {
+            outcome.wrongServe = true;
+          }
+          break;
+        }
         let orderIdx = -1;
         let lowest = Infinity;
         for (let i = 0; i < group.orders.length; i += 1) {
@@ -2800,7 +3152,23 @@ export function createCloudStore(options = {}) {
             orderIdx = i;
           }
         }
-        if (orderIdx === -1) break;
+        if (orderIdx === -1) {
+          const hadCombo = group.combo > 0;
+          outcome.toast = {
+            text: hadCombo
+              ? `현재 주문에 '${recipe.name}'가 없어요! 콤보가 초기화되었어요.`
+              : `현재 주문에 '${recipe.name}'가 없어요.`,
+            tone: 'warn',
+          };
+          if (hadCombo) {
+            group.combo = 0;
+            outcome.changed = true;
+            setEvent({ type: 'wrong_serve', x: station.col + 0.5, y: station.row + 0.5, comboBroken: true, text: '콤보 초기화!', color: '#C83E37' });
+          } else {
+            outcome.wrongServe = true;
+          }
+          break;
+        }
         const [order] = group.orders.splice(orderIdx, 1);
         player.heldItem = null;
         group.combo += 1;
@@ -2814,11 +3182,13 @@ export function createCloudStore(options = {}) {
             rem.timeLeft = Math.min(rem.timeLimit + 10, rem.timeLeft + orderExt);
           }
         }
-        const comboBonus = Math.min(group.combo - 1, 5) * 20;
+        const comboMult = getComboMultiplier(group.combo);
+        const isFever = isFeverCombo(group.combo);
         const endAt = Number(roomMeta?.endAt) || 0;
         const isRush = endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD;
-        const rawTotal = order.baseScore + tip + comboBonus + (order.bonusScore || 0);
-        const pts = isRush ? Math.round(rawTotal * RUSH_MULTIPLIER) : rawTotal;
+        const baseTotal = order.baseScore + tip + (order.bonusScore || 0);
+        const totalMult = comboMult * (isRush ? RUSH_MULTIPLIER : 1.0);
+        const pts = Math.round(baseTotal * totalMult);
         group.score += pts;
         group.pendingDirtyPlates.push({ returnAt: now + DIRTY_RETURN_DELAY * 1000 });
         setEvent({
@@ -2827,14 +3197,20 @@ export function createCloudStore(options = {}) {
           y: station.row + 0.5,
           points: pts,
           combo: group.combo,
+          comboMultiplier: comboMult,
+          fever: isFever,
           timeBonus: orderExt,
           text: `+${pts}점${orderExt > 0 ? ` · +${orderExt}초` : ''}`,
-          color: isRush ? '#E87A24' : '#3B9A62',
+          color: isRush ? '#E87A24' : (isFever ? '#F59E0B' : '#3B9A62'),
         });
+        const comboText = isFever
+          ? ` · 🔥 ${group.combo}콤보 FEVER ×${comboMult.toFixed(1)}`
+          : (group.combo >= 2 ? ` · ${group.combo}콤보 ×${comboMult.toFixed(1)}` : '');
+        const rushText = isRush ? ' (러시 ×1.5)' : '';
         outcome.changed = true;
         outcome.stat.interactions = 1;
         outcome.stat.served = 1;
-        outcome.toast = { text: `${recipe.name} 서빙! +${pts}점${orderExt > 0 ? ` · 주문+${orderExt}초` : ''}`, tone: 'success' };
+        outcome.toast = { text: `${recipe.name} 서빙! +${pts}점${orderExt > 0 ? ` · 주문+${orderExt}초` : ''}${comboText}${rushText}`, tone: 'success' };
         if (group.orders.length === 0) {
           group.autoOrderAt = Math.min(group.autoOrderAt || Infinity, now + AUTO_ORDER_EMPTY_DELAY * 1000);
         }
@@ -2950,11 +3326,13 @@ export function createCloudStore(options = {}) {
           rem.timeLeft = Math.min(rem.timeLimit + 10, rem.timeLeft + orderExt);
         }
       }
-      const comboBonus = Math.min(group.combo - 1, 5) * 20;
+      const comboMult = getComboMultiplier(group.combo);
+      const isFever = isFeverCombo(group.combo);
       const endAt = Number(roomMeta?.endAt) || 0;
       const isRush = endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD;
-      const rawTotal = order.baseScore + tip + comboBonus + (order.bonusScore || 0) + extraBonus;
-      servedPoints = isRush ? Math.round(rawTotal * RUSH_MULTIPLIER) : rawTotal;
+      const baseTotal = order.baseScore + tip + (order.bonusScore || 0) + extraBonus;
+      const totalMult = comboMult * (isRush ? RUSH_MULTIPLIER : 1.0);
+      servedPoints = Math.round(baseTotal * totalMult);
       group.score += servedPoints;
       recipeName = recipe.name;
       group.pendingDirtyPlates.push({ returnAt: now + DIRTY_RETURN_DELAY * 1000 });
@@ -2964,14 +3342,20 @@ export function createCloudStore(options = {}) {
         type: 'serve',
         x: station.col + 0.5,
         y: station.row + 0.5,
+        points: servedPoints,
+        combo: group.combo,
+        comboMultiplier: comboMult,
+        fever: isFever,
+        timeBonus: orderExt,
         text: `+${servedPoints}점${orderExt > 0 ? ` · +${orderExt}초` : ''}`,
-        color: isRush ? '#E87A24' : '#3B9A62',
+        color: isRush ? '#E87A24' : (isFever ? '#F59E0B' : '#3B9A62'),
       };
       return group;
     });
     if (res.committed) {
       pendingStatsPatch.interactions += 1;
       pendingStatsPatch.served += 1;
+      bumpLocalRoundStat('served', 1);
       flushMemberStats();
       return { ok: true, points: servedPoints, recipeName };
     }
@@ -3165,6 +3549,12 @@ export function createCloudStore(options = {}) {
       pendingStatsPatch.interactions += lastOutcome.stat.interactions || 0;
       pendingStatsPatch.served += lastOutcome.stat.served || 0;
       pendingStatsPatch.washed += lastOutcome.stat.washed || 0;
+      pendingStatsPatch.chopped += lastOutcome.stat.chopped || 0;
+      if (lastOutcome.stat.served) bumpLocalRoundStat('served', lastOutcome.stat.served);
+      if (lastOutcome.stat.washed) bumpLocalRoundStat('washed', lastOutcome.stat.washed);
+      if (lastOutcome.stat.chopped) bumpLocalRoundStat('chopped', lastOutcome.stat.chopped);
+    } else if (!txRes.committed && lastOutcome?.wrongServe && localStation) {
+      emit({ type: 'wrong_serve', x: localStation.col + 0.5, y: localStation.row + 0.5, comboBroken: false });
     }
     if (lastOutcome?.toast) {
       showToast(lastOutcome.toast.text, lastOutcome.toast.tone, 2.0);
@@ -3183,8 +3573,10 @@ export function createCloudStore(options = {}) {
     if (!canChop && !canMix && !canWash) return;
 
     let didWash = false;
+    let didChop = false;
     const txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
       didWash = false;
+      didChop = false;
       if (!raw) return undefined;
       const group = normalizeGroupForTx(raw);
       const gSt = group.stations[player.targetStationKey];
@@ -3197,6 +3589,7 @@ export function createCloudStore(options = {}) {
         if (gSt.progress >= 1) {
           gSt.item = makeIngredient(gSt.item.id, getChopResult(gSt.item).nextState);
           gSt.progress = 0;
+          didChop = true;
           group.lastEvent = { id: `${now}-chd`, at: now, type: 'chop_done', x: gSt.col + 0.5, y: gSt.row + 0.5, text: '손질 완성!', color: '#4CA95F' };
         }
         return group;
@@ -3227,8 +3620,13 @@ export function createCloudStore(options = {}) {
       }
       return undefined;
     });
+    if (txRes.committed && didChop) {
+      pendingStatsPatch.chopped += 1;
+      bumpLocalRoundStat('chopped', 1);
+    }
     if (txRes.committed && didWash) {
       pendingStatsPatch.washed += 1;
+      bumpLocalRoundStat('washed', 1);
     }
   }
 
@@ -3296,6 +3694,8 @@ export function createCloudStore(options = {}) {
         pl.dashDirY = dy;
         pl.dashTimer = DASH_DURATION;
         pl.dashCooldown = DASH_COOLDOWN;
+        pendingStatsPatch.dashed += 1;
+        bumpLocalRoundStat('dashed', 1);
         emit({ type: 'dash', x: pl.x, y: pl.y, dx, dy });
         notify();
         break;
@@ -3397,6 +3797,7 @@ export function createCloudStore(options = {}) {
         aq.firstTryCorrect = aq.attempts === 0;
         state.quizStats.asked += 1;
         state.quizStats.correct += 1;
+        bumpLocalRoundStat('quizCorrect', 1);
         recordQuizStat({ asked: 1, correct: 1, firstTry: aq.firstTryCorrect ? 1 : 0 }).catch(() => {});
 
         const pl = state.players[localUid];
@@ -3952,6 +4353,9 @@ export function createCloudStore(options = {}) {
             rebuildOtherGroupRosters(members);
           }
           notifyRoom();
+          if (state.phase === 'gameover') {
+            notify();
+          }
         }),
         backend.subscribe(`rooms/${targetCode}/groups/${targetGroupId}`, (grp) => {
           if (!grp) return;
@@ -4001,6 +4405,22 @@ export function createCloudStore(options = {}) {
           }
         }
         roomGroups = nextGroups;
+        const rejoinMemStats = preRoom.members?.[localUid]?.stats || {};
+        const rejoinGroupBonk = Number(preRoom.groups?.[targetGroupId]?.players?.[localUid]?.bonkCount) || 0;
+        const memberBonk = Number(rejoinMemStats.bonked) || 0;
+        const missingBonk = Math.max(0, rejoinGroupBonk - memberBonk);
+        activeRoundStartAt = Number(preRoom.meta.startAt) || 0;
+        localRoundStats = {
+          chopped: Number(rejoinMemStats.chopped) || 0,
+          washed: Number(rejoinMemStats.washed) || 0,
+          served: Number(rejoinMemStats.served) || 0,
+          dashed: Number(rejoinMemStats.dashed) || 0,
+          quizCorrect: Number(rejoinMemStats.quizCorrect) || 0,
+          bonked: Math.max(memberBonk, rejoinGroupBonk),
+        };
+        lastSyncedBonkCount = Math.max(memberBonk, rejoinGroupBonk);
+        pendingStatsPatch = { interactions: 0, served: 0, washed: 0, chopped: 0, dashed: 0, bonked: missingBonk };
+        state.localPlayerStats = { ...localRoundStats };
         syncLocalWorldFromGroup(roomGroups[targetGroupId]);
         syncPhaseFromMeta();
         attachStudentSubscriptions(code, targetGroupId);
@@ -4062,11 +4482,12 @@ export function createCloudStore(options = {}) {
         knockbackX: 0,
         knockbackY: 0,
         knockbackSeq: 0,
+        bonkCount: 0,
         updatedAt: now,
       };
       if (!room.members) room.members = {};
       const existingMember = room.members[localUid];
-      room.members[localUid] = {
+      const nextMember = {
         uid: localUid,
         name: cleanName,
         role: 'student',
@@ -4082,8 +4503,13 @@ export function createCloudStore(options = {}) {
           interactions: 0,
           served: 0,
           washed: 0,
+          chopped: 0,
+          dashed: 0,
+          bonked: 0,
         },
       };
+      ensurePlayerStats(nextMember);
+      room.members[localUid] = nextMember;
       return room;
     });
 
@@ -4160,6 +4586,9 @@ export function createCloudStore(options = {}) {
               interactions: 0,
               served: 0,
               washed: 0,
+              chopped: 0,
+              dashed: 0,
+              bonked: 0,
             };
           }
         }
@@ -4228,7 +4657,11 @@ export function createCloudStore(options = {}) {
     roomQuizSet = null;
     roomMembers = {};
     roomGroups = {};
-    state = { ...createFreshWorld(settings, 0), phase: 'title', classroomMode: true };
+    activeRoundStartAt = 0;
+    lastSyncedBonkCount = 0;
+    localRoundStats = makeEmptyActionStats();
+    pendingStatsPatch = { interactions: 0, served: 0, washed: 0, chopped: 0, dashed: 0, bonked: 0 };
+    state = { ...createFreshWorld(settings, 0), phase: 'title', classroomMode: true, localPlayerStats: makeEmptyActionStats() };
     notifyRoom();
     notify();
   }

@@ -1,5 +1,21 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.5.0 업데이트 — 연속 서빙 콤보·피버 타임 & 학생별 재미 칭호(MVP) 카드 (`main`)
+
+- **연속 서빙 콤보 & 피버 타임 (`store.js`, `audio.js`, `game.js`, `index.html`, `style.css`)**:
+  - `FEVER_COMBO_THRESHOLD = 3`, `getComboMultiplier(combo)`, `isFeverCombo(combo)` 추가: 2콤보 `×1.2`, 3~4콤보 `×1.5`, 5콤보 이상 `×2.0` 배수를 1인(`localStore`)과 모둠 협동(`cloudStore`) 서빙 점수 계산에 공통 적용(러시타임 `×1.5`와 중첩 가능).
+  - 주문 만료 또는 잘못된 음식(레시피 불일치·현재 주문에 없는 요리) 제출 시 접시는 보존한 채 콤보·피버를 즉시 `0`/`false`로 초기화하고 `wrong_serve` 이벤트·효과음 발생(빈 손·빈 접시는 미초기화).
+  - 3콤보 이상 피버 발동 시 HUD 상단에 `🔥 N콤보 FEVER! ×M` 배지와 화면 가장자리 황금빛 CSS 테두리 펄스(`#fever-edge-glow`) 표시. 갤럭시 탭 S6 Lite 성능 보호를 위해 신규 CSS에 `backdrop-filter`를 사용하지 않음(`prefers-reduced-motion` 대응).
+  - Web Audio 기반 상승 효과음(`playComboRiseSfx`, `serve` 2콤보 이상·`combo`·`fever`·`wrong_serve`, 기존 언락·음소거 준수) 및 `computeBgmPlaybackRate` 상한 처리(`BGM_RATE_MAX = 1.22`, 러시타임과 충돌 없이 피버 중 소폭 가속 후 종료·퀴즈 시 복구).
+- **학생별 재미 칭호(MVP) 카드 (`store.js`, `classroom.js`, `game.js`, `index.html`, `style.css`)**:
+  - 셰프별 행동 카운트 6종(손질·설거지·서빙·대시·퀴즈 정답·대시 '꽈당' 충돌 수)을 라운드 단위로 누적·초기화하고, `cloudStore`에서는 기존 `rooms/$roomCode/groups/$groupId`(`players/$uid/bonkCount`)와 `rooms/$roomCode/members/$uid`(`stats`) 경로 안에서만 동기화(별도 Firebase 보안 규칙 수정 없음, 중도 재접속 중복 집계 방지).
+  - `computeMvpAwards`·`buildClassroomMvpEntries`로 `#gameover-modal` 및 교사 모니터 종료 화면에 5종 칭호(`🔪 칼질 장인`, `🧠 사회 박사`, `🫧 설거지 요정`, `🏃‍♂️ 번개 셰프`, `💥 오늘의 꽈당왕`) 중 **1회 이상 기록된 항목만** 자동 수여(1인 모드는 꽈당왕 제외 대표 칭호 1~2개 표시). 교사 학생표 기여 내역에도 손질·서빙·설거지·대시·꽈당 수 반영.
+- **검증 결과**:
+  - `node --check`(전체 `.js` 모듈): `SYNTAX_OK`.
+  - 단위 테스트(`patch_a_test.mjs`, 스크래치 실행): **8/8 스위트 통과** (`getComboMultiplier`/`isFeverCombo`, 1인 5콤보 배수·피버·접시 보존, 오답 서빙·만료 초기화, 1인 행동 카운트·대표 칭호 1~2개·라운드 리셋, 모둠 협동 2인+교사 통합 및 쓰기 경로 보안 규칙 감사·5종 MVP·재접속 중복 방지·리더 만료 초기화, `audio.js` 배속 상한·복구 및 SFX 안전성, HTML ID·신규 `backdrop-filter` 0건 검증).
+
+---
+
 ## v4.4.0 업데이트 — 모둠 협동 대시 충돌 '💥 꽈당!' 연출·효과음·1초 기절 동기화 (`main`)
 
 - **충돌 판정·기절·동기화 (`store.js`)**:

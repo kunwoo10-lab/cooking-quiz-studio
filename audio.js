@@ -12,6 +12,24 @@
 export const BGM_ASSET_PATH = './assets/audio/bgm-8bit-original.mp3';
 export const BGM_ASSET_NAME = 'bgm-8bit-original.mp3';
 
+export const BGM_RATE_BASE = 1.0;
+export const BGM_RATE_FEVER_BONUS = 0.08;
+export const BGM_RATE_FEVER_MAX_BONUS = 0.11;
+export const BGM_RATE_RUSH_BONUS = 0.12;
+export const BGM_RATE_MAX = 1.22;
+
+export function computeBgmPlaybackRate({ active = true, phase = 'playing', quizOpen = false, rush = false, fever = false, combo = 0 } = {}) {
+  if (!active || phase !== 'playing' || quizOpen) return BGM_RATE_BASE;
+  let rate = BGM_RATE_BASE;
+  if (rush) rate += BGM_RATE_RUSH_BONUS;
+  const c = Math.max(0, Math.floor(Number(combo) || 0));
+  const isFever = Boolean(fever || c >= 3);
+  if (isFever) {
+    rate += c >= 5 ? BGM_RATE_FEVER_MAX_BONUS : BGM_RATE_FEVER_BONUS;
+  }
+  return Math.min(BGM_RATE_MAX, Number(rate.toFixed(3)));
+}
+
 const BGM_CHORD_NOTES = [
   // Warm Cmaj7 → Am7 → Dm7 → G7 playful marimba progression (Hz)
   [261.63, 329.63, 392.00, 493.88],
@@ -44,6 +62,8 @@ export function createAudioEngine() {
     paused: false,
     quizOpen: false,
     rush: false,
+    fever: false,
+    combo: 0,
     soundEnabled: true,
     bgmEnabled: true,
     enabled: true,
@@ -183,7 +203,8 @@ export function createAudioEngine() {
     const melNote = chord[BGM_MELODY_STEPS[beat]];
 
     // Light marimba-like melody pluck
-    playTone(melNote * (state.rush ? 1.06 : 1.0), state.rush ? 0.12 : 0.15, 'triangle', 0.042 * vol);
+    const pitchScale = state.rush && state.fever ? 1.08 : (state.rush ? 1.06 : (state.fever ? 1.04 : 1.0));
+    playTone(melNote * pitchScale, state.rush || state.fever ? 0.12 : 0.15, 'triangle', 0.042 * vol);
 
     // Warm bass pulse on beats 0 & 4
     if (beat === 0 || beat === 4) {
@@ -192,6 +213,10 @@ export function createAudioEngine() {
     // Soft shaker click on off-beats
     if (beat % 2 === 1) {
       playNoise(0.032, 'highpass', 3200, null, 0.012 * vol, 0.9);
+    }
+    // Light bright sparkle during fever
+    if (state.fever && beat % 2 === 1) {
+      playTone(melNote * 2, 0.05, 'triangle', 0.012 * vol);
     }
     // Extra urgency tick during rush
     if (state.rush && beat % 2 === 0) {
@@ -209,6 +234,8 @@ export function createAudioEngine() {
 
     const url = getActiveBgmUrl();
     const effectiveVol = getEffectiveVolume();
+    const rate = computeBgmPlaybackRate(state);
+    const procInterval = Math.max(135, Math.round(195 / rate));
 
     if (url && !fileBgmFailed) {
       stopProceduralBgm();
@@ -216,7 +243,7 @@ export function createAudioEngine() {
       if (el) {
         el.volume = effectiveVol;
         try {
-          el.playbackRate = state.rush ? 1.12 : 1.0;
+          el.playbackRate = rate;
         } catch {}
         if (el.paused) {
           if (playPending || playBlockedUntilGesture) {
@@ -242,11 +269,10 @@ export function createAudioEngine() {
               }
               // Fall back softly without console noise only while BGM should still be playing
               if (shouldBgmPlay() && el.paused && ctx && ctx.state === 'running') {
-                const interval = state.rush ? 155 : 195;
-                if (procTimer === null || lastProcInterval !== interval) {
+                if (procTimer === null || lastProcInterval !== procInterval) {
                   stopProceduralBgm();
-                  lastProcInterval = interval;
-                  procTimer = setInterval(tickProceduralBgm, interval);
+                  lastProcInterval = procInterval;
+                  procTimer = setInterval(tickProceduralBgm, procInterval);
                 }
               }
             });
@@ -259,11 +285,10 @@ export function createAudioEngine() {
     }
 
     stopFileBgm();
-    const interval = state.rush ? 155 : 195;
-    if (procTimer === null || lastProcInterval !== interval) {
+    if (procTimer === null || lastProcInterval !== procInterval) {
       stopProceduralBgm();
-      lastProcInterval = interval;
-      procTimer = setInterval(tickProceduralBgm, interval);
+      lastProcInterval = procInterval;
+      procTimer = setInterval(tickProceduralBgm, procInterval);
     }
   }
 
@@ -325,6 +350,27 @@ export function createAudioEngine() {
     updateBgmPlayback();
   }
 
+  function playComboRiseSfx(combo = 2) {
+    const c = Math.max(2, Math.floor(Number(combo) || 2));
+    if (c >= 5) {
+      playTone(659.25, 0.08, 'triangle', 0.065, null, 0.05);
+      playTone(830.61, 0.08, 'triangle', 0.07, null, 0.10);
+      playTone(987.77, 0.09, 'triangle', 0.075, null, 0.15);
+      playTone(1318.51, 0.22, 'sine', 0.085, null, 0.21);
+      playTone(1975.53, 0.16, 'triangle', 0.035, null, 0.22);
+    } else if (c >= 3) {
+      playTone(587.33, 0.08, 'triangle', 0.062, null, 0.05);
+      playTone(739.99, 0.08, 'triangle', 0.068, null, 0.10);
+      playTone(880.0, 0.09, 'triangle', 0.072, null, 0.15);
+      playTone(1174.66, 0.20, 'sine', 0.082, null, 0.21);
+      playTone(1760.0, 0.14, 'triangle', 0.03, null, 0.22);
+    } else {
+      playTone(523.25, 0.075, 'triangle', 0.058, null, 0.06);
+      playTone(659.25, 0.08, 'triangle', 0.064, null, 0.12);
+      playTone(783.99, 0.15, 'sine', 0.07, null, 0.18);
+    }
+  }
+
   function playSfx(eventType, detail = {}) {
     if (!state.sfxEnabled || !unlocked) return;
     switch (eventType) {
@@ -374,13 +420,27 @@ export function createAudioEngine() {
         playTone(1174, 0.15, 'sine', 0.065, null, 0.07);
         break;
       case 'serve': {
-        const comboBoost = Math.min(Number(detail.combo) || 1, 6) * 28;
+        const combo = Number(detail.combo) || 1;
+        const comboBoost = Math.min(combo, 6) * 28;
         // Classic bright service bell ding + warm sparkle
         playTone(1046 + comboBoost, 0.24, 'sine', 0.095);
         playTone(2093 + comboBoost * 1.2, 0.18, 'triangle', 0.04);
         playTone(1318 + comboBoost, 0.2, 'sine', 0.08, null, 0.09);
+        if (combo >= 2) {
+          playComboRiseSfx(combo);
+        }
         break;
       }
+      case 'combo':
+      case 'fever':
+        playComboRiseSfx(Math.max(eventType === 'fever' ? 3 : 2, Number(detail.combo) || 2));
+        break;
+      case 'wrong_serve':
+        playTone(320, 0.09, 'triangle', 0.06, 210);
+        if (detail.comboBroken) {
+          playTone(220, 0.14, 'sawtooth', 0.055, 145, 0.08);
+        }
+        break;
       case 'dash':
         playNoise(0.18, 'bandpass', 650, 2600, 0.075, 0.8);
         playTone(340, 0.14, 'triangle', 0.06, 980);
@@ -483,6 +543,8 @@ export function createAudioEngine() {
       soundEnabled: state.soundEnabled,
       bgmEnabled: state.bgmEnabled,
       volume: state.volume,
+      fever: Boolean(state.fever),
+      playbackRate: computeBgmPlaybackRate(state),
     }),
   };
 }

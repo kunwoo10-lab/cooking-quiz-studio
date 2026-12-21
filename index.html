@@ -68,6 +68,7 @@
 
     <!-- In-game HUD -->
     <div id="hud" aria-hidden="true">
+      <div id="fever-edge-glow" class="fever-edge-glow hidden" aria-hidden="true"></div>
       <header id="hud-top">
         <!-- Top-left: Order cards (max 3), Combo & Speed Buff -->
         <section id="orders-area" aria-label="주문 목록">
@@ -592,6 +593,13 @@
             <strong id="stat-washed">0</strong>
           </div>
         </div>
+        <section id="gameover-mvp-section" class="mvp-section hidden" aria-label="오늘의 셰프 재미 칭호">
+          <div class="mvp-head">
+            <strong id="gameover-mvp-title">🏅 오늘의 셰프 칭호</strong>
+            <small id="gameover-mvp-sub">활동 기록 기반 자동 수여</small>
+          </div>
+          <div id="gameover-mvp-grid" class="mvp-grid"></div>
+        </section>
         <div id="gameover-ranking-box" class="gameover-ranking-box">
           <div class="gameover-rank-head">
             <strong>🏆 팀 랭킹 등록</strong>
@@ -789,6 +797,14 @@
         </header>
 
         <div id="mon-groups-grid" class="mon-groups-grid"></div>
+
+        <section id="mon-mvp-section" class="mvp-section mon-mvp-section hidden" aria-label="학급방 학생별 재미 칭호">
+          <div class="mvp-head">
+            <h3>🏅 오늘의 학급 재미 칭호 (MVP)</h3>
+            <small id="mon-mvp-sub">1회 이상 기록된 항목 자동 수여</small>
+          </div>
+          <div id="mon-mvp-grid" class="mvp-grid"></div>
+        </section>
 
         <section id="mon-ranking-section" class="mon-ranking-section hidden" aria-label="모둠 팀 랭킹 등록">
           <div class="mon-rank-head">
