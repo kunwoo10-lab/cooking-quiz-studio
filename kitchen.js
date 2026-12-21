@@ -32,9 +32,10 @@ export const TILE_UNIT = 1.0;
  *   'W' sink (싱크대)
  *   'D' clean plate stack (깨끗한 접시 선반)
  *   'X' trash bin (쓰레기통)
+ *   'F' fire extinguisher rack (소화기 거치대)
  */
 export const LAYOUT = [
-  '#=1=2=3=4=5==#',
+  '#=1=2=3=4=5=F#',
   'C............O',
   'C............O',
   '=............=',
@@ -70,6 +71,7 @@ export const TILE_TYPES = {
   W: { type: 'sink', solid: true, interactive: true, label: '싱크대', shortLabel: '🧼 싱크대' },
   D: { type: 'plates', solid: true, interactive: true, label: '접시 선반', shortLabel: '🍽️ 접시' },
   X: { type: 'trash', solid: true, interactive: true, label: '쓰레기통', shortLabel: '🗑️ 버리기' },
+  F: { type: 'extinguisher_rack', solid: true, interactive: true, label: '소화기 거치대', shortLabel: '🧯 소화기' },
 };
 
 /**
@@ -283,8 +285,14 @@ export function ingredientKey(id, state) {
   return `${id}:${state}`;
 }
 
+export function canThrowItem(item) {
+  if (!item || item.kind !== 'ingredient') return false;
+  return item.state === 'raw' || item.state === 'chopped';
+}
+
 export function getItemDisplayName(item) {
   if (!item) return '빈 손';
+  if (item.kind === 'extinguisher') return '🧯 소화기';
   if (item.kind === 'plate') {
     if (item.dirty) return '더러운 접시';
     if (!item.contents || item.contents.length === 0) return '빈 접시';
@@ -542,6 +550,10 @@ export function parseLayout(layout = LAYOUT) {
           plateCount: def.type === 'plates' ? TOTAL_PLATES : 0,
           dirtyCount: 0,
           washProgress: 0,
+          burntTimer: 0,
+          onFire: false,
+          extinguishProgress: 0,
+          hasExtinguisher: def.type === 'extinguisher_rack',
           lastWorkedAt: 0,
         };
       }
@@ -584,12 +596,20 @@ export function getActionHint(station, heldItem, orders = [], quizTrigger = 'ord
       }
       return '믹서';
     case 'stove':
+      if (station.onFire) {
+        return heldItem?.kind === 'extinguisher' ? '🧯 꾹 눌러 진화!' : '🔥 소화기 필요!';
+      }
+      if (heldItem?.kind === 'extinguisher') return '화덕';
       if (!heldItem && station.item) return '꺼내기';
       if (heldItem && !station.item && getCookResult(heldItem)) return '굽기';
       if (heldItem && station.item && heldItem.kind === 'plate' && canAddToPlate(heldItem, station.item).ok) {
         return '접시 담기';
       }
       return '화덕';
+    case 'extinguisher_rack':
+      if (!heldItem && station.hasExtinguisher) return '🧯 소화기 잡기';
+      if (heldItem?.kind === 'extinguisher' && !station.hasExtinguisher) return '🧯 거치대 놓기';
+      return '🧯 소화기';
     case 'serving':
       if (heldItem && heldItem.kind === 'plate' && !heldItem.dirty) {
         const match = matchPlateToRecipe(heldItem.contents);
@@ -615,6 +635,7 @@ export function getActionHint(station, heldItem, orders = [], quizTrigger = 'ord
       return '싱크대';
     case 'trash':
       if (heldItem) {
+        if (heldItem.kind === 'extinguisher') return '버릴 수 없음';
         if (heldItem.kind === 'plate') {
           if (heldItem.dirty) return '설거지 필요';
           return heldItem.contents.length > 0 ? '내용물 비우기' : '쓰레기통';

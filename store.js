@@ -24,7 +24,10 @@ import {
   pickRandomRecipe,
   pickCustomerPersona,
   getItemDisplayName,
+  canThrowItem,
 } from './kitchen.js';
+
+export { canThrowItem };
 
 import {
   drawQuiz,
@@ -93,6 +96,15 @@ export const CHEF_COLLIDE_RADIUS = PLAYER_RADIUS * 2.05;
 export const STUN_DURATION = 1.0;
 export const STUN_IMMUNITY_DURATION = 0.6;
 export const COLLIDE_KNOCKBACK_DIST = 0.42;
+
+export const THROW_MAX_DISTANCE = 2.85;
+export const THROW_DURATION_MIN = 0.24;
+export const THROW_DURATION_MAX = 0.38;
+export const THROW_CATCH_RADIUS = 0.62;
+export const FLOOR_PICKUP_RADIUS = 0.95;
+export const MAX_FLOOR_ITEMS = 16;
+export const BURNT_FIRE_DELAY = 6.0;
+export const EXTINGUISH_DURATION = 1.0;
 
 export const TIME_QUIZ_COOLDOWN = 20.0;
 export const TIME_QUIZ_BONUS_FIRST = 20;
@@ -559,6 +571,9 @@ function createFreshWorld(settings, highScore, activeUnitIds = DEFAULT_ACTIVE_UN
     nextOrderUid: 1,
     autoOrderTimer: AUTO_ORDER_INTERVAL,
     pendingDirtyPlates: [],
+    floorItems: [],
+    thrownItems: [],
+    nextThrowUid: 1,
     width: parsed.width,
     height: parsed.height,
     grid: parsed.grid,
@@ -667,6 +682,149 @@ function findStationByType(state, type) {
     if (st.type === type) return st;
   }
   return null;
+}
+
+function makeExtinguisher() {
+  return { kind: 'extinguisher' };
+}
+
+function findNearestFloorItem(world, player, maxDist = FLOOR_PICKUP_RADIUS) {
+  const list = Array.isArray(world?.floorItems) ? world.floorItems : [];
+  if (list.length === 0 || !player) return null;
+  const fx = Number(player.facingX) || 0;
+  const fy = Number(player.facingY) || 0;
+  const biasX = player.x + fx * 0.25;
+  const biasY = player.y + fy * 0.25;
+  let best = null;
+  let bestScore = Infinity;
+  for (let i = 0; i < list.length; i += 1) {
+    const entry = list[i];
+    if (!entry || !entry.item) continue;
+    const dist = Math.hypot(entry.x - player.x, entry.y - player.y);
+    if (dist > maxDist) continue;
+    const score = Math.hypot(entry.x - biasX, entry.y - biasY) + dist * 0.25;
+    if (score < bestScore) {
+      bestScore = score;
+      best = { itemEntry: entry, index: i, dist };
+    }
+  }
+  return best;
+}
+
+export function resolveThrowTrajectory(world, actorId, player, now = 0) {
+  let dx = Number(player.facingX) || 0;
+  let dy = Number(player.facingY) || 0;
+  const mag = Math.hypot(dx, dy);
+  if (mag > 0.01) {
+    dx /= mag;
+    dy /= mag;
+  } else {
+    dx = 0;
+    dy = -1;
+  }
+
+  const startAheadX = player.x + dx * 0.3;
+  const startAheadY = player.y + dy * 0.3;
+  const aheadSolid = isSolidTile(world, Math.floor(startAheadX), Math.floor(startAheadY));
+  const fromX = aheadSolid ? player.x : startAheadX;
+  const fromY = aheadSolid ? player.y : startAheadY;
+  let lastSafeX = player.x;
+  let lastSafeY = player.y;
+
+  const stepSize = 0.12;
+  for (let d = stepSize; d <= THROW_MAX_DISTANCE + 0.001; d += stepSize) {
+    const px = player.x + dx * d;
+    const py = player.y + dy * d;
+
+    // 1. Check empty-handed online teammate catch along flight path
+    if (world.players && typeof world.players === 'object') {
+      for (const [otherId, other] of Object.entries(world.players)) {
+        if (!other || otherId === actorId || other.online === false) continue;
+        if (other.heldItem) continue;
+        if ((other.stunTimer || 0) > 0 || (other.stunUntil || 0) > now) continue;
+        if (Math.hypot(other.x - px, other.y - py) <= THROW_CATCH_RADIUS) {
+          const dist = Math.hypot(other.x - fromX, other.y - fromY);
+          return {
+            landingType: 'catch',
+            targetPlayerId: otherId,
+            targetStationKey: null,
+            fromX,
+            fromY,
+            toX: other.x,
+            toY: other.y,
+            safeX: lastSafeX,
+            safeY: lastSafeY,
+            distance: dist,
+            duration: clamp(0.18 + dist * 0.065, THROW_DURATION_MIN, THROW_DURATION_MAX),
+            arcHeight: clamp(0.65 + dist * 0.16, 0.72, 1.15),
+          };
+        }
+      }
+    }
+
+    // 2. Check solid tile (counter / chopping board landing vs wall/obstacle safe drop)
+    const col = Math.floor(px);
+    const row = Math.floor(py);
+    if (isSolidTile(world, col, row)) {
+      const key = stationKey(col, row);
+      const st = world.stations?.[key];
+      if (st && (st.type === 'counter' || st.type === 'chopping') && !st.item) {
+        const toX = st.col + 0.5;
+        const toY = st.row + 0.5;
+        const dist = Math.hypot(toX - fromX, toY - fromY);
+        return {
+          landingType: 'station',
+          targetPlayerId: null,
+          targetStationKey: st.key,
+          fromX,
+          fromY,
+          toX,
+          toY,
+          safeX: lastSafeX,
+          safeY: lastSafeY,
+          distance: dist,
+          duration: clamp(0.18 + dist * 0.065, THROW_DURATION_MIN, THROW_DURATION_MAX),
+          arcHeight: clamp(0.65 + dist * 0.16, 0.72, 1.15),
+        };
+      }
+      const dist = Math.hypot(lastSafeX - fromX, lastSafeY - fromY);
+      return {
+        landingType: 'floor',
+        targetPlayerId: null,
+        targetStationKey: null,
+        fromX,
+        fromY,
+        toX: lastSafeX,
+        toY: lastSafeY,
+        safeX: lastSafeX,
+        safeY: lastSafeY,
+        distance: dist,
+        duration: clamp(0.18 + dist * 0.065, THROW_DURATION_MIN, THROW_DURATION_MAX),
+        arcHeight: clamp(0.55 + dist * 0.16, 0.62, 1.05),
+      };
+    }
+
+    if (!collidesWithWorld(world, px, py, 0.22)) {
+      lastSafeX = px;
+      lastSafeY = py;
+    }
+  }
+
+  const dist = Math.hypot(lastSafeX - fromX, lastSafeY - fromY);
+  return {
+    landingType: 'floor',
+    targetPlayerId: null,
+    targetStationKey: null,
+    fromX,
+    fromY,
+    toX: lastSafeX,
+    toY: lastSafeY,
+    safeX: lastSafeX,
+    safeY: lastSafeY,
+    distance: dist,
+    duration: clamp(0.18 + dist * 0.065, THROW_DURATION_MIN, THROW_DURATION_MAX),
+    arcHeight: clamp(0.65 + dist * 0.16, 0.72, 1.15),
+  };
 }
 
 /**
@@ -895,6 +1053,42 @@ export function createLocalStore(options = {}) {
     return true;
   }
 
+  function applyExtinguishWork(station, player, amount) {
+    if (!station || station.type !== 'stove' || !station.onFire) return false;
+    station.extinguishProgress = clamp((station.extinguishProgress || 0) + amount, 0, 1);
+    station.lastWorkedAt = state.elapsed;
+    player.workingStationKey = station.key;
+    player.workPulse = 1.0;
+
+    if (station.extinguishProgress >= 1) {
+      station.onFire = false;
+      station.extinguishProgress = 0;
+      station.burntTimer = 0;
+      station.burnProgress = 0;
+      station.cookProgress = 0;
+      station.item = null;
+      player.workingStationKey = null;
+      showToast('🔥 불 껐다! 화덕을 다시 사용할 수 있어요!', 'success', 2.4);
+      emit({
+        type: 'fire_extinguished',
+        x: station.col + 0.5,
+        y: station.row + 0.5,
+        text: '🔥 불 껐다!',
+        color: '#2E9FD6',
+      });
+    } else if (!station._lastSprayAt || state.elapsed - station._lastSprayAt >= 0.2) {
+      station._lastSprayAt = state.elapsed;
+      emit({
+        type: 'extinguish_spray',
+        x: station.col + 0.5,
+        y: station.row + 0.5,
+        fromX: player.x,
+        fromY: player.y,
+      });
+    }
+    return true;
+  }
+
   function completeServing(player, station, orderIdx, recipe, extraQuizBonus = 0) {
     const [order] = state.orders.splice(orderIdx, 1);
     player.heldItem = null;
@@ -1056,9 +1250,30 @@ export function createLocalStore(options = {}) {
 
     const targetKey = findTargetStationKey(state, player);
     player.targetStationKey = targetKey;
-    if (!targetKey) return;
-    const station = state.stations[targetKey];
     const held = player.heldItem;
+    const nearestFloor = findNearestFloorItem(state, player);
+    if (!targetKey && !nearestFloor) return;
+
+    const targetSt = targetKey ? state.stations[targetKey] : null;
+    if (!held && nearestFloor && (!targetSt || nearestFloor.dist <= 0.68 || (targetSt.type === 'counter' && !targetSt.item))) {
+      state.floorItems.splice(nearestFloor.index, 1);
+      player.heldItem = nearestFloor.itemEntry.item;
+      emit({ type: 'pickup', x: nearestFloor.itemEntry.x, y: nearestFloor.itemEntry.y });
+      notify();
+      return;
+    }
+
+    if (!targetSt) {
+      if (held?.kind === 'plate' && !held.dirty && nearestFloor && canAddToPlate(held, nearestFloor.itemEntry.item).ok) {
+        held.contents.push({ id: nearestFloor.itemEntry.item.id, state: nearestFloor.itemEntry.item.state });
+        state.floorItems.splice(nearestFloor.index, 1);
+        emit({ type: 'plate', x: nearestFloor.itemEntry.x, y: nearestFloor.itemEntry.y, text: '담기 완료', color: '#3B9A62' });
+        notify();
+      }
+      return;
+    }
+
+    const station = targetSt;
 
     switch (station.type) {
       case 'crate': {
@@ -1199,11 +1414,29 @@ export function createLocalStore(options = {}) {
       }
 
       case 'stove': {
+        if (station.onFire) {
+          if (held?.kind === 'extinguisher') {
+            player.workingStationKey = station.key;
+            player.workPulse = 1.0;
+            emit({ type: 'extinguish_spray', x: station.col + 0.5, y: station.row + 0.5, fromX: player.x, fromY: player.y });
+            showToast('소화기를 꾹 눌러 불을 끄세요!', 'info', 1.4);
+          } else {
+            showToast('🔥 불이 나서 사용할 수 없어요! 🧯 소화기로 불을 꺼주세요!', 'danger', 2.2);
+            emit({ type: 'hint', x: station.col + 0.5, y: station.row + 0.5 });
+          }
+          break;
+        }
+        if (held?.kind === 'extinguisher') {
+          showToast('불이 난 화덕에만 소화기를 사용할 수 있어요!', 'info', 1.8);
+          break;
+        }
         if (!held && station.item) {
           player.heldItem = station.item;
           station.item = null;
           station.cookProgress = 0;
           station.burnProgress = 0;
+          station.burntTimer = 0;
+          station.extinguishProgress = 0;
           station.cookTime = 0;
           station.burnTime = 0;
           emit({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5 });
@@ -1213,6 +1446,8 @@ export function createLocalStore(options = {}) {
             station.item = held;
             station.cookProgress = 0;
             station.burnProgress = 0;
+            station.burntTimer = 0;
+            station.extinguishProgress = 0;
             station.cookTime = settings.cookTime;
             station.burnTime = settings.burnGrace;
             player.heldItem = null;
@@ -1228,6 +1463,8 @@ export function createLocalStore(options = {}) {
               station.item = null;
               station.cookProgress = 0;
               station.burnProgress = 0;
+              station.burntTimer = 0;
+              station.extinguishProgress = 0;
               station.cookTime = 0;
               station.burnTime = 0;
               emit({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
@@ -1237,6 +1474,30 @@ export function createLocalStore(options = {}) {
           } else {
             showToast('먼저 화덕 위 음식을 꺼내주세요.', 'info', 1.6);
           }
+        }
+        break;
+      }
+
+      case 'extinguisher_rack': {
+        if (!held) {
+          const anyHeld = Object.values(state.players).some((p) => p?.heldItem?.kind === 'extinguisher');
+          const anyCounter = Object.values(state.stations).some((s) => s?.item?.kind === 'extinguisher');
+          if (!station.hasExtinguisher && !anyHeld && !anyCounter) {
+            station.hasExtinguisher = true;
+          }
+          if (station.hasExtinguisher) {
+            station.hasExtinguisher = false;
+            player.heldItem = makeExtinguisher();
+            emit({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '🧯 소화기!', color: '#D92B2B' });
+          } else {
+            showToast('소화기가 이미 사용 중이에요!', 'info', 1.6);
+          }
+        } else if (held.kind === 'extinguisher' && !station.hasExtinguisher) {
+          station.hasExtinguisher = true;
+          player.heldItem = null;
+          emit({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5, text: '소화기 보관', color: '#3B9A62' });
+        } else {
+          showToast('소화기 거치대에는 소화기만 놓을 수 있어요.', 'info', 1.6);
         }
         break;
       }
@@ -1297,6 +1558,9 @@ export function createLocalStore(options = {}) {
       case 'trash': {
         if (!held) {
           showToast('버릴 재료가 손에 없어요.', 'info', 1.4);
+        } else if (held.kind === 'extinguisher') {
+          showToast('소화기는 버릴 수 없어요! 거치대에 돌려놓으세요.', 'warn', 2.0);
+          emit({ type: 'hint', x: station.col + 0.5, y: station.row + 0.5 });
         } else if (held.kind === 'plate') {
           if (held.dirty) {
             showToast('더러운 접시는 싱크대에서 씻어주세요!', 'warn', 2.0);
@@ -1316,6 +1580,12 @@ export function createLocalStore(options = {}) {
 
       default:
         break;
+    }
+
+    if (!held && !player.heldItem && nearestFloor) {
+      state.floorItems.splice(nearestFloor.index, 1);
+      player.heldItem = nearestFloor.itemEntry.item;
+      emit({ type: 'pickup', x: nearestFloor.itemEntry.x, y: nearestFloor.itemEntry.y });
     }
 
     notify();
@@ -1429,6 +1699,45 @@ export function createLocalStore(options = {}) {
           player.stats.dashed = (Number(player.stats.dashed) || 0) + 1;
         }
         emit({ type: 'dash', x: player.x, y: player.y, dx, dy });
+        notify();
+        break;
+      }
+
+      case 'THROW_ITEM': {
+        const player = state.players[actorId];
+        if (!player || state.phase !== 'playing' || state.paused || state.activeQuiz) break;
+        if (!player.heldItem) break;
+        if (!canThrowItem(player.heldItem)) {
+          showToast('생재료나 손질된 재료만 던질 수 있어요!', 'warn', 1.8);
+          emit({ type: 'hint', x: player.x, y: player.y });
+          notify();
+          break;
+        }
+        const traj = resolveThrowTrajectory(state, actorId, player, 0);
+        const item = player.heldItem;
+        player.heldItem = null;
+        const id = `th-${state.nextThrowUid}`;
+        state.nextThrowUid += 1;
+        state.thrownItems.push({
+          id,
+          item,
+          ...traj,
+          elapsed: 0,
+          throwerId: actorId,
+        });
+        emit({
+          type: 'throw',
+          x: traj.fromX,
+          y: traj.fromY,
+          item,
+          fromX: traj.fromX,
+          fromY: traj.fromY,
+          toX: traj.toX,
+          toY: traj.toY,
+          duration: traj.duration,
+          arcHeight: traj.arcHeight,
+          landingType: traj.landingType,
+        });
         notify();
         break;
       }
@@ -1806,7 +2115,7 @@ export function createLocalStore(options = {}) {
         hudDirty = true;
       }
 
-      // 3. Hold-to-work for chopping board, mixer, and sink
+      // 3. Hold-to-work for chopping board, mixer, sink, and fire extinguisher
       if (player.holdingInteract && !player.heldItem && player.targetStationKey) {
         const st = state.stations[player.targetStationKey];
         if (st?.type === 'chopping' && st.item && getChopResult(st.item)) {
@@ -1818,14 +2127,21 @@ export function createLocalStore(options = {}) {
         } else {
           player.workingStationKey = null;
         }
+      } else if (player.holdingInteract && player.heldItem?.kind === 'extinguisher' && player.targetStationKey) {
+        const st = state.stations[player.targetStationKey];
+        if (st?.type === 'stove' && st.onFire) {
+          if (applyExtinguishWork(st, player, dt / EXTINGUISH_DURATION)) hudDirty = true;
+        } else {
+          player.workingStationKey = null;
+        }
       } else if (!player.holdingInteract) {
         player.workingStationKey = null;
       }
     }
 
-    // 4. Stove automatic cooking & burning (uses settings.cookTime / settings.burnGrace * difficulty)
+    // 4. Stove automatic cooking, burning & fire (isolated to the burning stove only)
     for (const st of Object.values(state.stations)) {
-      if (st.type !== 'stove' || !st.item) continue;
+      if (st.type !== 'stove' || !st.item || st.onFire) continue;
       const rule = getCookResult(st.item);
       if (rule) {
         const duration = st.cookTime || settings.cookTime || rule.cookTime;
@@ -1834,6 +2150,8 @@ export function createLocalStore(options = {}) {
           st.item = makeIngredient(st.item.id, rule.nextState);
           st.cookProgress = 0;
           st.burnProgress = 0;
+          st.burntTimer = 0;
+          st.extinguishProgress = 0;
           st.burnTime = (settings.burnGrace || rule.burnTime) * diff.burnGraceScale;
           emit({
             type: 'cook_done',
@@ -1850,6 +2168,9 @@ export function createLocalStore(options = {}) {
         if (st.burnProgress >= 1) {
           st.item = makeIngredient(st.item.id, 'burnt');
           st.burnProgress = 0;
+          st.burntTimer = 0;
+          st.onFire = false;
+          st.extinguishProgress = 0;
           state.burntCount += 1;
           showToast('앗, 요리가 탔어요! 쓰레기통에 버려주세요.', 'danger', 2.4);
           emit({
@@ -1861,6 +2182,72 @@ export function createLocalStore(options = {}) {
           });
           hudDirty = true;
         }
+      } else if (st.item.state === 'burnt' && !st.onFire) {
+        st.burntTimer = (st.burntTimer || 0) + dt;
+        if (st.burntTimer >= BURNT_FIRE_DELAY) {
+          st.onFire = true;
+          st.burntTimer = BURNT_FIRE_DELAY;
+          st.extinguishProgress = 0;
+          showToast('🔥 화덕에 불이 났어요! 🧯 소화기로 불을 꺼주세요!', 'danger', 3.0);
+          emit({
+            type: 'fire_start',
+            x: st.col + 0.5,
+            y: st.row + 0.5,
+            text: '🔥 화재 발생!',
+            color: '#FF4D1F',
+          });
+          hudDirty = true;
+        }
+      }
+    }
+
+    // 4.5. In-flight thrown ingredients landing safely
+    if (Array.isArray(state.thrownItems) && state.thrownItems.length > 0) {
+      for (let i = state.thrownItems.length - 1; i >= 0; i -= 1) {
+        const th = state.thrownItems[i];
+        th.elapsed += dt;
+        if (th.elapsed < th.duration) continue;
+        state.thrownItems.splice(i, 1);
+        const catchPl = th.targetPlayerId ? state.players[th.targetPlayerId] : null;
+        const dstSt = th.targetStationKey ? state.stations[th.targetStationKey] : null;
+        if (th.landingType === 'catch' && catchPl && !catchPl.heldItem) {
+          catchPl.heldItem = th.item;
+          emit({
+            type: 'catch',
+            x: catchPl.x,
+            y: catchPl.y,
+            landingType: 'catch',
+            text: '패스 캐치!',
+            color: '#2EC4B6',
+          });
+        } else if (th.landingType === 'station' && dstSt && !dstSt.item) {
+          dstSt.item = th.item;
+          dstSt.progress = 0;
+          emit({
+            type: 'catch',
+            x: dstSt.col + 0.5,
+            y: dstSt.row + 0.5,
+            landingType: 'station',
+            text: '안착!',
+            color: '#3B9A62',
+          });
+        } else {
+          const fx = typeof th.safeX === 'number' ? th.safeX : th.toX;
+          const fy = typeof th.safeY === 'number' ? th.safeY : th.toY;
+          state.floorItems.push({
+            id: `fi-${state.nextThrowUid}`,
+            x: fx,
+            y: fy,
+            item: th.item,
+            createdAt: state.elapsed,
+          });
+          state.nextThrowUid += 1;
+          if (state.floorItems.length > MAX_FLOOR_ITEMS) {
+            state.floorItems.splice(0, state.floorItems.length - MAX_FLOOR_ITEMS);
+          }
+          emit({ type: 'catch', x: fx, y: fy, landingType: 'floor' });
+        }
+        hudDirty = true;
       }
     }
 
@@ -2032,6 +2419,9 @@ function setAtPath(root, path, value) {
 
 function normalizePlateContents(item) {
   if (!item || typeof item !== 'object') return null;
+  if (item.kind === 'extinguisher') {
+    return { kind: 'extinguisher' };
+  }
   if (item.kind === 'plate') {
     const rawContents = item.contents;
     const contents = Array.isArray(rawContents)
@@ -2064,6 +2454,12 @@ function normalizeStationData(baseStation, rawStation) {
     plateCount: typeof rawStation?.plateCount === 'number' ? rawStation.plateCount : baseStation.plateCount,
     dirtyCount: typeof rawStation?.dirtyCount === 'number' ? rawStation.dirtyCount : 0,
     washProgress: Number(rawStation?.washProgress) || 0,
+    burntTimer: Number(rawStation?.burntTimer) || 0,
+    onFire: Boolean(rawStation?.onFire),
+    extinguishProgress: Number(rawStation?.extinguishProgress) || 0,
+    hasExtinguisher: typeof rawStation?.hasExtinguisher === 'boolean'
+      ? rawStation.hasExtinguisher
+      : Boolean(baseStation.hasExtinguisher),
     lastWorkedAt: Number(rawStation?.lastWorkedAt) || 0,
   };
   return merged;
@@ -2130,6 +2526,7 @@ function buildInitialGroupState(groupId, groupName, existingPlayers = null, sett
     autoOrderAt: now + AUTO_ORDER_INTERVAL * 1000,
     orders: [order1, order2],
     pendingDirtyPlates: [],
+    floorItems: [],
     stations: parsed.stations,
     players,
     lastTickAt: now,
@@ -2165,6 +2562,16 @@ function normalizeGroupForTx(rawGroup) {
     ...o,
     ingredients: normalizeList(o?.ingredients),
   }));
+  const floorItems = normalizeList(g.floorItems)
+    .map((fi) => ({
+      id: fi.id || `fi-${Math.random().toString(36).slice(2, 6)}`,
+      x: Number(fi.x) || parsed.spawn.x,
+      y: Number(fi.y) || parsed.spawn.y,
+      item: normalizePlateContents(fi.item),
+      createdAt: Number(fi.createdAt) || 0,
+    }))
+    .filter((fi) => Boolean(fi.item))
+    .slice(-MAX_FLOOR_ITEMS);
   return {
     id: g.id || 'g1',
     name: g.name || '1모둠',
@@ -2179,6 +2586,7 @@ function normalizeGroupForTx(rawGroup) {
     autoOrderAt: Number(g.autoOrderAt) || 0,
     orders,
     pendingDirtyPlates: normalizeList(g.pendingDirtyPlates),
+    floorItems,
     stations,
     players,
     lastTickAt: Number(g.lastTickAt) || 0,
@@ -2594,12 +3002,21 @@ export function createCloudStore(options = {}) {
     };
   }
 
+  const pendingCatchTimers = new Set();
+  function clearCatchTimers() {
+    for (const tid of pendingCatchTimers) {
+      clearTimeout(tid);
+    }
+    pendingCatchTimers.clear();
+  }
+
   function syncLocalWorldFromGroup(rawGroup) {
     if (!rawGroup) return;
     const norm = normalizeGroupForTx(rawGroup);
     state.stations = norm.stations;
     state.orders = norm.orders;
     state.pendingDirtyPlates = norm.pendingDirtyPlates;
+    state.floorItems = norm.floorItems;
     state.score = norm.score;
     state.combo = norm.combo;
     state.isFever = isFeverCombo(norm.combo);
@@ -2702,7 +3119,29 @@ export function createCloudStore(options = {}) {
 
     if (norm.lastEvent && norm.lastEvent.at && norm.lastEvent.id !== state._lastEventId) {
       state._lastEventId = norm.lastEvent.id;
-      emit(norm.lastEvent);
+      const evt = norm.lastEvent;
+      emit(evt);
+      if (evt.type === 'fire_start') {
+        state.toast = { text: '🔥 화덕에 불이 났어요! 🧯 소화기로 불을 꺼주세요!', tone: 'danger', timer: 3.0 };
+      } else if (evt.type === 'fire_extinguished') {
+        state.toast = { text: '🔥 불 껐다! 화덕을 다시 사용할 수 있어요!', tone: 'success', timer: 2.4 };
+      } else if (evt.type === 'throw') {
+        const delayMs = Math.max(80, Math.round((Number(evt.duration) || 0.3) * 1000));
+        const tid = setTimeout(() => {
+          pendingCatchTimers.delete(tid);
+          if (state.phase === 'playing') {
+            emit({
+              type: 'catch',
+              x: evt.toX,
+              y: evt.toY,
+              landingType: evt.landingType,
+              text: evt.landingType === 'catch' ? '패스 캐치!' : (evt.landingType === 'station' ? '안착!' : undefined),
+              color: evt.landingType === 'catch' ? '#2EC4B6' : '#3B9A62',
+            });
+          }
+        }, delayMs);
+        pendingCatchTimers.add(tid);
+      }
     }
   }
 
@@ -2771,6 +3210,7 @@ export function createCloudStore(options = {}) {
       }
     } else if (roomMeta.status === 'finished') {
       if (state.phase !== 'gameover') {
+        clearCatchTimers();
         dashCollisionInFlight = false;
         state.phase = 'gameover';
         state.activeQuiz = null;
@@ -2794,6 +3234,7 @@ export function createCloudStore(options = {}) {
         }
       }
     } else if (roomMeta.status === 'lobby') {
+      clearCatchTimers();
       dashCollisionInFlight = false;
       activeRoundStartAt = 0;
       lastSyncedBonkCount = 0;
@@ -2849,16 +3290,38 @@ export function createCloudStore(options = {}) {
 
   // Atomic transaction helper for station interaction on a shared group state
   function applyGroupInteraction(group, actorId, targetKey, now, activeSettings, allowServeQuiz) {
-    const station = group.stations[targetKey];
     const player = group.players[actorId];
-    if (!station || !player) return { changed: false };
+    if (!player) return { changed: false };
+    const station = targetKey ? group.stations[targetKey] : null;
+    if (!Array.isArray(group.floorItems)) group.floorItems = [];
     const held = player.heldItem;
+    const nearestFloor = findNearestFloorItem({ floorItems: group.floorItems }, player);
     const evtId = `${now}-${Math.random().toString(36).slice(2, 6)}`;
     let outcome = { changed: false, toast: null, event: null, stat: { interactions: 0, served: 0, washed: 0, chopped: 0 } };
 
     function setEvent(evt) {
       group.lastEvent = { ...evt, id: evtId, at: now };
       outcome.event = group.lastEvent;
+    }
+
+    if (!held && nearestFloor && (!station || nearestFloor.dist <= 0.68 || (station.type === 'counter' && !station.item))) {
+      group.floorItems.splice(nearestFloor.index, 1);
+      player.heldItem = nearestFloor.itemEntry.item;
+      setEvent({ type: 'pickup', x: nearestFloor.itemEntry.x, y: nearestFloor.itemEntry.y });
+      outcome.changed = true;
+      outcome.stat.interactions = 1;
+      return outcome;
+    }
+
+    if (!station) {
+      if (held?.kind === 'plate' && !held.dirty && nearestFloor && canAddToPlate(held, nearestFloor.itemEntry.item).ok) {
+        held.contents.push({ id: nearestFloor.itemEntry.item.id, state: nearestFloor.itemEntry.item.state });
+        group.floorItems.splice(nearestFloor.index, 1);
+        setEvent({ type: 'plate', x: nearestFloor.itemEntry.x, y: nearestFloor.itemEntry.y, text: '담기 완료', color: '#3B9A62' });
+        outcome.changed = true;
+        outcome.stat.interactions = 1;
+      }
+      return outcome;
     }
 
     function applyWork(kind, amount) {
@@ -3038,11 +3501,27 @@ export function createCloudStore(options = {}) {
       }
 
       case 'stove': {
+        if (station.onFire) {
+          if (held?.kind === 'extinguisher') {
+            setEvent({ type: 'extinguish_spray', x: station.col + 0.5, y: station.row + 0.5, fromX: player.x, fromY: player.y });
+            outcome.changed = true;
+            outcome.toast = { text: '소화기를 꾹 눌러 불을 끄세요!', tone: 'info' };
+          } else {
+            outcome.toast = { text: '🔥 불이 나서 사용할 수 없어요! 🧯 소화기로 불을 꺼주세요!', tone: 'danger' };
+          }
+          break;
+        }
+        if (held?.kind === 'extinguisher') {
+          outcome.toast = { text: '불이 난 화덕에만 소화기를 사용할 수 있어요!', tone: 'info' };
+          break;
+        }
         if (!held && station.item) {
           player.heldItem = station.item;
           station.item = null;
           station.cookProgress = 0;
           station.burnProgress = 0;
+          station.burntTimer = 0;
+          station.extinguishProgress = 0;
           station.cookTime = 0;
           station.burnTime = 0;
           setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5 });
@@ -3052,6 +3531,8 @@ export function createCloudStore(options = {}) {
           station.item = held;
           station.cookProgress = 0;
           station.burnProgress = 0;
+          station.burntTimer = 0;
+          station.extinguishProgress = 0;
           station.cookTime = activeSettings.cookTime;
           station.burnTime = activeSettings.burnGrace;
           player.heldItem = null;
@@ -3063,11 +3544,42 @@ export function createCloudStore(options = {}) {
           station.item = null;
           station.cookProgress = 0;
           station.burnProgress = 0;
+          station.burntTimer = 0;
+          station.extinguishProgress = 0;
           station.cookTime = 0;
           station.burnTime = 0;
           setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
           outcome.changed = true;
           outcome.stat.interactions = 1;
+        }
+        break;
+      }
+
+      case 'extinguisher_rack': {
+        if (!held) {
+          // Safety self-heal if no chef or counter currently holds the extinguisher
+          const anyHeld = Object.values(group.players).some((p) => p?.heldItem?.kind === 'extinguisher');
+          const anyCounter = Object.values(group.stations).some((s) => s?.item?.kind === 'extinguisher');
+          if (!station.hasExtinguisher && !anyHeld && !anyCounter) {
+            station.hasExtinguisher = true;
+          }
+          if (station.hasExtinguisher) {
+            station.hasExtinguisher = false;
+            player.heldItem = makeExtinguisher();
+            setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '🧯 소화기!', color: '#D92B2B' });
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+          } else {
+            outcome.toast = { text: '소화기가 이미 사용 중이에요!', tone: 'info' };
+          }
+        } else if (held.kind === 'extinguisher' && !station.hasExtinguisher) {
+          station.hasExtinguisher = true;
+          player.heldItem = null;
+          setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5, text: '소화기 보관', color: '#3B9A62' });
+          outcome.changed = true;
+          outcome.stat.interactions = 1;
+        } else {
+          outcome.toast = { text: '소화기 거치대에는 소화기만 놓을 수 있어요.', tone: 'info' };
         }
         break;
       }
@@ -3219,6 +3731,10 @@ export function createCloudStore(options = {}) {
 
       case 'trash': {
         if (!held) break;
+        if (held.kind === 'extinguisher') {
+          outcome.toast = { text: '소화기는 버릴 수 없어요! 거치대에 돌려놓으세요.', tone: 'warn' };
+          break;
+        }
         if (held.kind === 'plate') {
           if (held.dirty) {
             outcome.toast = { text: '더러운 접시는 싱크대에서 씻어주세요!', tone: 'warn' };
@@ -3239,6 +3755,14 @@ export function createCloudStore(options = {}) {
 
       default:
         break;
+    }
+
+    if (!outcome.changed && !held && !player.heldItem && nearestFloor) {
+      group.floorItems.splice(nearestFloor.index, 1);
+      player.heldItem = nearestFloor.itemEntry.item;
+      setEvent({ type: 'pickup', x: nearestFloor.itemEntry.x, y: nearestFloor.itemEntry.y });
+      outcome.changed = true;
+      outcome.stat.interactions = 1;
     }
 
     return outcome;
@@ -3386,9 +3910,9 @@ export function createCloudStore(options = {}) {
       const isRush = endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD;
       const diff = getDifficultySpec(elapsedSec, isRush);
 
-      // Stove cook/burn
+      // Stove cook/burn/fire (never spreads to adjacent tiles)
       for (const st of Object.values(group.stations)) {
-        if (st.type !== 'stove' || !st.item) continue;
+        if (st.type !== 'stove' || !st.item || st.onFire) continue;
         const rule = getCookResult(st.item);
         if (rule) {
           const dur = st.cookTime || state.settings.cookTime || rule.cookTime;
@@ -3397,6 +3921,8 @@ export function createCloudStore(options = {}) {
             st.item = makeIngredient(st.item.id, rule.nextState);
             st.cookProgress = 0;
             st.burnProgress = 0;
+            st.burntTimer = 0;
+            st.extinguishProgress = 0;
             st.burnTime = (state.settings.burnGrace || rule.burnTime) * diff.burnGraceScale;
             group.lastEvent = { id: `${now}-ck`, at: now, type: 'cook_done', x: st.col + 0.5, y: st.row + 0.5, text: '조리 완성!', color: '#F2A93B' };
           }
@@ -3406,8 +3932,27 @@ export function createCloudStore(options = {}) {
           if (st.burnProgress >= 1) {
             st.item = makeIngredient(st.item.id, 'burnt');
             st.burnProgress = 0;
+            st.burntTimer = 0;
+            st.onFire = false;
+            st.extinguishProgress = 0;
             group.burntCount += 1;
             group.lastEvent = { id: `${now}-bn`, at: now, type: 'burn', x: st.col + 0.5, y: st.row + 0.5, text: '탔어요!', color: '#C83E37' };
+          }
+        } else if (st.item.state === 'burnt' && !st.onFire) {
+          st.burntTimer = (st.burntTimer || 0) + dt;
+          if (st.burntTimer >= BURNT_FIRE_DELAY) {
+            st.onFire = true;
+            st.burntTimer = BURNT_FIRE_DELAY;
+            st.extinguishProgress = 0;
+            group.lastEvent = {
+              id: `${now}-fire-${st.key}`,
+              at: now,
+              type: 'fire_start',
+              x: st.col + 0.5,
+              y: st.row + 0.5,
+              text: '🔥 화재 발생!',
+              color: '#FF4D1F',
+            };
           }
         }
       }
@@ -3484,7 +4029,8 @@ export function createCloudStore(options = {}) {
 
     const targetKey = findTargetStationKey(state, player);
     player.targetStationKey = targetKey;
-    if (!targetKey) return;
+    const nearestFloor = findNearestFloorItem(state, player);
+    if (!targetKey && !nearestFloor) return;
 
     // Gate serve bell behind quiz locally before atomic serve transaction
     const localStation = state.stations[targetKey];
@@ -3532,6 +4078,12 @@ export function createCloudStore(options = {}) {
       lastOutcome = null;
       if (!raw) return undefined;
       const group = normalizeGroupForTx(raw);
+      if (group.players[localUid]) {
+        group.players[localUid].x = Number(player.x.toFixed(3));
+        group.players[localUid].y = Number(player.y.toFixed(3));
+        group.players[localUid].facingX = Number(player.facingX.toFixed(2));
+        group.players[localUid].facingY = Number(player.facingY.toFixed(2));
+      }
       const out = applyGroupInteraction(
         group,
         localUid,
@@ -3564,13 +4116,15 @@ export function createCloudStore(options = {}) {
   async function handleHoldWorkPulse(dt) {
     if (!roomCode || !myGroupId || state.phase !== 'playing' || state.paused || state.activeQuiz) return;
     const player = state.players[localUid];
-    if (!player || isStunned(player) || !player.holdingInteract || player.heldItem || !player.targetStationKey) return;
+    if (!player || isStunned(player) || !player.holdingInteract || !player.targetStationKey) return;
     const st = state.stations[player.targetStationKey];
     if (!st) return;
+    const canExtinguish = Boolean(player.heldItem?.kind === 'extinguisher' && st.type === 'stove' && st.onFire);
+    if (!canExtinguish && player.heldItem) return;
     const canChop = st.type === 'chopping' && st.item && getChopResult(st.item);
     const canMix = st.type === 'mixer' && st.item && getMixResult(st.item);
     const canWash = st.type === 'sink' && st.dirtyCount > 0;
-    if (!canChop && !canMix && !canWash) return;
+    if (!canChop && !canMix && !canWash && !canExtinguish) return;
 
     let didWash = false;
     let didChop = false;
@@ -3580,8 +4134,41 @@ export function createCloudStore(options = {}) {
       if (!raw) return undefined;
       const group = normalizeGroupForTx(raw);
       const gSt = group.stations[player.targetStationKey];
+      const gPl = group.players[localUid];
       const now = serverNow();
       if (!gSt) return undefined;
+      if (canExtinguish && gSt.type === 'stove' && gSt.onFire && gPl?.heldItem?.kind === 'extinguisher') {
+        gSt.extinguishProgress = clamp((gSt.extinguishProgress || 0) + dt / EXTINGUISH_DURATION, 0, 1);
+        gSt.lastWorkedAt = now;
+        if (gSt.extinguishProgress >= 1) {
+          gSt.onFire = false;
+          gSt.extinguishProgress = 0;
+          gSt.burntTimer = 0;
+          gSt.burnProgress = 0;
+          gSt.cookProgress = 0;
+          gSt.item = null;
+          group.lastEvent = {
+            id: `${now}-ext-${gSt.key}`,
+            at: now,
+            type: 'fire_extinguished',
+            x: gSt.col + 0.5,
+            y: gSt.row + 0.5,
+            text: '🔥 불 껐다!',
+            color: '#2E9FD6',
+          };
+        } else {
+          group.lastEvent = {
+            id: `${now}-spr-${gSt.key}`,
+            at: now,
+            type: 'extinguish_spray',
+            x: gSt.col + 0.5,
+            y: gSt.row + 0.5,
+            fromX: player.x,
+            fromY: player.y,
+          };
+        }
+        return group;
+      }
       if (canChop && getChopResult(gSt.item)) {
         const rate = 1 / (state.settings.chopTaps * 0.34);
         gSt.progress = clamp(gSt.progress + dt * rate, 0, 1);
@@ -3627,6 +4214,85 @@ export function createCloudStore(options = {}) {
     if (txRes.committed && didWash) {
       pendingStatsPatch.washed += 1;
       bumpLocalRoundStat('washed', 1);
+    }
+  }
+
+  async function commitThrowItemCloud() {
+    if (!roomCode || !myGroupId || state.phase !== 'playing' || state.paused || state.activeQuiz) return;
+    const now = serverNow();
+    if (now < (Number(roomMeta?.startAt) || 0)) return;
+    const me = state.players[localUid];
+    if (!me || isStunned(me, now)) return;
+    if (!me.heldItem) return;
+    if (!canThrowItem(me.heldItem)) {
+      showToast('생재료나 손질된 재료만 던질 수 있어요!', 'warn', 1.8);
+      emit({ type: 'hint', x: me.x, y: me.y });
+      return;
+    }
+
+    const txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+      if (!raw) return undefined;
+      const group = normalizeGroupForTx(raw);
+      const player = group.players[localUid];
+      if (!player || isStunned(player, now) || !canThrowItem(player.heldItem)) return undefined;
+
+      // Sync latest local position & facing so the throw aims exactly where the chef looks
+      player.x = Number(me.x.toFixed(3));
+      player.y = Number(me.y.toFixed(3));
+      player.facingX = Number(me.facingX.toFixed(2));
+      player.facingY = Number(me.facingY.toFixed(2));
+      player.updatedAt = now;
+
+      const traj = resolveThrowTrajectory(
+        { width: parsedBase.width, height: parsedBase.height, grid: parsedBase.grid, stations: group.stations, players: group.players },
+        localUid,
+        player,
+        now,
+      );
+      const thrownItem = player.heldItem;
+      player.heldItem = null;
+
+      if (traj.landingType === 'catch' && group.players[traj.targetPlayerId] && !group.players[traj.targetPlayerId].heldItem) {
+        group.players[traj.targetPlayerId].heldItem = thrownItem;
+      } else if (traj.landingType === 'station' && group.stations[traj.targetStationKey] && !group.stations[traj.targetStationKey].item) {
+        group.stations[traj.targetStationKey].item = thrownItem;
+        group.stations[traj.targetStationKey].progress = 0;
+      } else {
+        if (!Array.isArray(group.floorItems)) group.floorItems = [];
+        group.floorItems.push({
+          id: `fi-${now}-${Math.random().toString(36).slice(2, 6)}`,
+          x: Number(traj.toX.toFixed(3)),
+          y: Number(traj.toY.toFixed(3)),
+          item: thrownItem,
+          createdAt: now,
+        });
+        if (group.floorItems.length > MAX_FLOOR_ITEMS) {
+          group.floorItems.splice(0, group.floorItems.length - MAX_FLOOR_ITEMS);
+        }
+      }
+
+      group.lastEvent = {
+        id: `${now}-throw-${localUid.slice(0, 4)}-${Math.random().toString(36).slice(2, 5)}`,
+        at: now,
+        type: 'throw',
+        x: Number(traj.fromX.toFixed(2)),
+        y: Number(traj.fromY.toFixed(2)),
+        item: thrownItem,
+        fromX: Number(traj.fromX.toFixed(3)),
+        fromY: Number(traj.fromY.toFixed(3)),
+        toX: Number(traj.toX.toFixed(3)),
+        toY: Number(traj.toY.toFixed(3)),
+        duration: traj.duration,
+        arcHeight: traj.arcHeight,
+        landingType: traj.landingType,
+        targetPlayerId: traj.targetPlayerId || null,
+        targetStationKey: traj.targetStationKey || null,
+      };
+      return group;
+    });
+
+    if (txRes.committed) {
+      pendingStatsPatch.interactions += 1;
     }
   }
 
@@ -3894,6 +4560,11 @@ export function createCloudStore(options = {}) {
         break;
       }
 
+      case 'THROW_ITEM': {
+        commitThrowItemCloud().catch(() => {});
+        break;
+      }
+
       case 'RETURN_TO_TITLE': {
         leaveRoom();
         break;
@@ -4112,6 +4783,12 @@ export function createCloudStore(options = {}) {
 
       // Throttled hold-to-work pulse (~180ms), paused while stunned without clearing holdingInteract
       if (!isStunned(me, now) && me.holdingInteract) {
+        if (me.heldItem?.kind === 'extinguisher' && me.targetStationKey && state.stations[me.targetStationKey]?.onFire) {
+          me.workingStationKey = me.targetStationKey;
+          me.workPulse = 1.0;
+        } else if (me.heldItem?.kind === 'extinguisher') {
+          me.workingStationKey = null;
+        }
         holdSyncAccum += dt;
         if (holdSyncAccum >= 0.18) {
           const pulseDt = holdSyncAccum;
@@ -4119,6 +4796,7 @@ export function createCloudStore(options = {}) {
           handleHoldWorkPulse(pulseDt).catch(() => {});
         }
       } else {
+        if (me.heldItem?.kind === 'extinguisher') me.workingStationKey = null;
         holdSyncAccum = 0;
       }
     }
@@ -4613,7 +5291,14 @@ export function createCloudStore(options = {}) {
             if (!raw) return undefined;
             const group = normalizeGroupForTx(raw);
             const pl = group.players[localUid];
-            if (!pl?.heldItem || pl.heldItem.kind !== 'plate') return undefined;
+            if (!pl?.heldItem) return undefined;
+            if (pl.heldItem.kind === 'extinguisher') {
+              pl.heldItem = null;
+              const rack = Object.values(group.stations).find((s) => s.type === 'extinguisher_rack');
+              if (rack) rack.hasExtinguisher = true;
+              return group;
+            }
+            if (pl.heldItem.kind !== 'plate') return undefined;
             const plate = pl.heldItem;
             pl.heldItem = null;
             if (plate.dirty) {
@@ -4649,6 +5334,7 @@ export function createCloudStore(options = {}) {
         // Ignore offline cleanup errors
       }
     }
+    clearCatchTimers();
     clearSubscriptions();
     roomCode = null;
     role = null;

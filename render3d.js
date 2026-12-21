@@ -183,6 +183,12 @@ function buildStaticKitchenGeometry() {
           parts.push(makeColoredBox(0.32, 0.07, 0.14, x, 0.84, z, 0xc84e43));
           break;
         }
+        case 'extinguisher_rack': {
+          parts.push(makeColoredBox(0.94, 0.72, 0.94, x, 0.36, z, 0x9aa4ad));
+          parts.push(makeColoredBox(0.97, 0.12, 0.97, x, 0.78, z, 0xdde4e9));
+          parts.push(makeColoredBox(0.62, 0.04, 0.62, x, 0.86, z, 0xc83e37));
+          break;
+        }
         default:
           break;
       }
@@ -301,6 +307,13 @@ export function createRenderer3D(canvas, options = {}) {
     blobShadow: trackGeo(new THREE.CircleGeometry(0.36, 16)),
     speedRing: trackGeo(new THREE.RingGeometry(0.39, 0.47, 20)),
     stunStar: trackGeo(new THREE.OctahedronGeometry(0.075, 0)),
+    // v4.6.0: Extinguisher, fire & foam pooled low-poly primitives (zero PointLight)
+    extBody: trackGeo(new THREE.CylinderGeometry(0.11, 0.11, 0.34, 8)),
+    extCap: trackGeo(new THREE.CylinderGeometry(0.055, 0.085, 0.08, 8)),
+    extNozzle: trackGeo(new THREE.BoxGeometry(0.16, 0.04, 0.04)),
+    extStripe: trackGeo(new THREE.CylinderGeometry(0.114, 0.114, 0.07, 8)),
+    flameCone: trackGeo(new THREE.ConeGeometry(0.24, 0.56, 6)),
+    foamPuff: trackGeo(new THREE.SphereGeometry(0.13, 6, 5)),
   };
 
   const mat = {
@@ -344,6 +357,13 @@ export function createRenderer3D(canvas, options = {}) {
     speedRing: trackMat(new THREE.MeshBasicMaterial({ color: 0x44bef5, transparent: true, opacity: 0.85, depthWrite: false })),
     stunGold: trackMat(new THREE.MeshBasicMaterial({ color: 0xffd54a })),
     shockwave: trackMat(new THREE.MeshBasicMaterial({ color: 0xffd152, transparent: true, opacity: 0.9, depthWrite: false })),
+    extRed: trackMat(new THREE.MeshLambertMaterial({ color: 0xd92b2b })),
+    extDark: trackMat(new THREE.MeshLambertMaterial({ color: 0x2b292c })),
+    extYellow: trackMat(new THREE.MeshBasicMaterial({ color: 0xffe066 })),
+    flameOuter: trackMat(new THREE.MeshBasicMaterial({ color: 0xff5a1f })),
+    flameMid: trackMat(new THREE.MeshBasicMaterial({ color: 0xff9224 })),
+    flameCore: trackMat(new THREE.MeshBasicMaterial({ color: 0xffe066 })),
+    foam: trackMat(new THREE.MeshBasicMaterial({ color: 0xedf9ff, transparent: true, opacity: 0.88, depthWrite: false })),
   };
 
   const collarMaterials = {
@@ -366,9 +386,28 @@ export function createRenderer3D(canvas, options = {}) {
   };
 
   // === 3. Reusable Item Slot Builder (zero allocations in render loop) ===
+  function createExtinguisherVisual() {
+    const ext = new THREE.Group();
+    const body = new THREE.Mesh(geo.extBody, mat.extRed);
+    body.position.y = 0.18;
+    const stripe = new THREE.Mesh(geo.extStripe, mat.extYellow);
+    stripe.position.y = 0.22;
+    const cap = new THREE.Mesh(geo.extCap, mat.extDark);
+    cap.position.y = 0.38;
+    const nozzle = new THREE.Mesh(geo.extNozzle, mat.extDark);
+    nozzle.position.set(0.09, 0.40, 0);
+    nozzle.rotation.z = -0.3;
+    ext.add(body, stripe, cap, nozzle);
+    return ext;
+  }
+
   function createItemSlot() {
     const group = new THREE.Group();
     group.visible = false;
+
+    const extGroup = createExtinguisherVisual();
+    extGroup.visible = false;
+    group.add(extGroup);
 
     const plateGroup = new THREE.Group();
     const plateBase = new THREE.Mesh(geo.plateBase, mat.plateClean);
@@ -508,8 +547,15 @@ export function createRenderer3D(canvas, options = {}) {
         return;
       }
       group.visible = true;
+      extGroup.visible = false;
       burgerGroup.visible = false;
       for (const s of ingSlots) s.slot.visible = false;
+
+      if (item.kind === 'extinguisher') {
+        plateGroup.visible = false;
+        extGroup.visible = true;
+        return;
+      }
 
       if (item.kind === 'plate') {
         plateGroup.visible = true;
@@ -665,6 +711,49 @@ export function createRenderer3D(canvas, options = {}) {
         rig.skillet = skillet;
         rig.skilletHandle = handle;
         rig.bar = createProgressBarRig(wp.x, 1.56, wp.z);
+
+        const fireGroup = new THREE.Group();
+        fireGroup.position.set(wp.x, 0.92, wp.z);
+        fireGroup.visible = false;
+        const fOuter = new THREE.Mesh(geo.flameCone, mat.flameOuter);
+        fOuter.position.set(0, 0.28, 0);
+        const fMid = new THREE.Mesh(geo.flameCone, mat.flameMid);
+        fMid.position.set(0.09, 0.24, -0.06);
+        fMid.scale.setScalar(0.78);
+        const fCore = new THREE.Mesh(geo.flameCone, mat.flameCore);
+        fCore.position.set(-0.07, 0.20, 0.07);
+        fCore.scale.setScalar(0.52);
+        fireGroup.add(fOuter, fMid, fCore);
+        scene.add(fireGroup);
+        rig.fireGroup = fireGroup;
+        rig.flameMeshes = [fOuter, fMid, fCore];
+
+        const foamGroup = new THREE.Group();
+        foamGroup.position.set(wp.x, 1.05, wp.z);
+        foamGroup.visible = false;
+        const foamOffsets = [
+          [-0.18, 0.04, 0.12],
+          [0.18, 0.08, -0.10],
+          [0.0, 0.18, 0.02],
+          [-0.08, 0.12, -0.16],
+        ];
+        const foamMeshes = foamOffsets.map(([fx, fy, fz]) => {
+          const fm = new THREE.Mesh(geo.foamPuff, mat.foam);
+          fm.position.set(fx, fy, fz);
+          foamGroup.add(fm);
+          return fm;
+        });
+        scene.add(foamGroup);
+        rig.foamGroup = foamGroup;
+        rig.foamMeshes = foamMeshes;
+        rig.foamDecayTimer = 0;
+      }
+
+      if (def.type === 'extinguisher_rack') {
+        const rackExt = createExtinguisherVisual();
+        rackExt.position.set(wp.x, 0.88, wp.z);
+        scene.add(rackExt);
+        rig.rackExt = rackExt;
       }
 
       if (def.type === 'serving') {
@@ -792,6 +881,52 @@ export function createRenderer3D(canvas, options = {}) {
   shockwaveMesh.visible = false;
   scene.add(shockwaveMesh);
   const shockwaveState = { mesh: shockwaveMesh, active: false, life: 0, maxLife: 0.38 };
+
+  // v4.6.0: Pooled floor items (16) and parabolic flying items (6) — zero runtime mesh creation
+  const FLOOR_SLOT_POOL_SIZE = 16;
+  const floorSlotPool = [];
+  for (let i = 0; i < FLOOR_SLOT_POOL_SIZE; i += 1) {
+    const slot = createItemSlot();
+    scene.add(slot.group);
+    const shadow = new THREE.Mesh(geo.blobShadow, mat.blobShadow);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.018;
+    shadow.scale.setScalar(0.55);
+    shadow.visible = false;
+    scene.add(shadow);
+    floorSlotPool.push({ slot, shadow });
+  }
+
+  const THROW_SLOT_POOL_SIZE = 6;
+  const throwSlotPool = [];
+  for (let i = 0; i < THROW_SLOT_POOL_SIZE; i += 1) {
+    const slot = createItemSlot();
+    scene.add(slot.group);
+    const shadow = new THREE.Mesh(geo.blobShadow, mat.blobShadow);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.02;
+    shadow.scale.setScalar(0.5);
+    shadow.visible = false;
+    scene.add(shadow);
+    throwSlotPool.push({ slot, shadow });
+  }
+  const visualThrows = [];
+
+  function findStoveRig(wx, wz) {
+    const direct = stationRigs[`${Math.floor(wx)},${Math.floor(wz)}`];
+    if (direct && direct.type === 'stove') return direct;
+    let best = null;
+    let bestD = Infinity;
+    for (const rig of Object.values(stationRigs)) {
+      if (rig.type !== 'stove') continue;
+      const d = Math.hypot(rig.x - wx, rig.z - wz);
+      if (d < bestD) {
+        bestD = d;
+        best = rig;
+      }
+    }
+    return bestD <= 1.2 ? best : null;
+  }
 
   function spawnParticle(wx, wy, wz, vx, vy, vz, matKey, life, scale = 1, gravity = 0) {
     const p = particlePool[particleCursor];
@@ -1047,6 +1182,41 @@ export function createRenderer3D(canvas, options = {}) {
         spawnPopup(wx, 2.28, wz, evt.text || '💥 꽈당!', '#FF4D1F', true);
         break;
       }
+      case 'throw': {
+        if (evt.item && typeof evt.fromX === 'number') {
+          if (visualThrows.length >= THROW_SLOT_POOL_SIZE) visualThrows.shift();
+          visualThrows.push({
+            item: evt.item,
+            fromX: evt.fromX,
+            fromY: evt.fromY,
+            toX: evt.toX,
+            toY: evt.toY,
+            duration: Math.max(0.18, Number(evt.duration) || 0.3),
+            arcHeight: Number(evt.arcHeight) || 0.85,
+            elapsed: 0,
+          });
+        }
+        break;
+      }
+      case 'catch': {
+        if (evt.text) spawnPopup(wx, 1.55, wz, evt.text, evt.color || '#2EC4B6');
+        break;
+      }
+      case 'fire_start': {
+        spawnPopup(wx, 1.95, wz, evt.text || '🔥 화재 발생!', '#FF4D1F', true);
+        break;
+      }
+      case 'extinguish_spray': {
+        const stoveRig = findStoveRig(wx, wz);
+        if (stoveRig) stoveRig.foamDecayTimer = Math.max(stoveRig.foamDecayTimer || 0, 0.25);
+        break;
+      }
+      case 'fire_extinguished': {
+        const stoveRig = findStoveRig(wx, wz);
+        if (stoveRig) stoveRig.foamDecayTimer = 0.38;
+        spawnPopup(wx, 1.95, wz, evt.text || '🔥 불 껐다!', '#2E9FD6', true);
+        break;
+      }
       default:
         break;
     }
@@ -1141,6 +1311,10 @@ export function createRenderer3D(canvas, options = {}) {
         rig.bar.update(st.progress, mat.barPink);
       }
 
+      if (rig.type === 'extinguisher_rack' && rig.rackExt) {
+        rig.rackExt.visible = Boolean(st.hasExtinguisher);
+      }
+
       if (rig.type === 'stove') {
         const hasItem = Boolean(st.item);
         const cooking = hasItem && Boolean(getCookResult(st.item));
@@ -1148,37 +1322,78 @@ export function createRenderer3D(canvas, options = {}) {
         rig.skillet.visible = hasItem;
         rig.skilletHandle.visible = hasItem;
 
-        if (cooking) {
-          rig.burner.material = mat.burnerHeat;
-          rig.bar.update(st.cookProgress, st.cookProgress > 0.72 ? mat.barGold : mat.barGreen);
-        } else if (burning) {
-          const urgent = st.burnProgress > 0.55;
-          rig.burner.material = urgent && Math.sin(animTime * 18) > 0 ? mat.burnerUrgent : mat.burnerHeat;
-          rig.bar.update(st.burnProgress, urgent && Math.sin(animTime * 18) > 0 ? mat.barRed : mat.barGold);
-          if (urgent && badgeIdx < badgePool.length) {
+        const spraying = Object.values(state.players || {}).some(
+          (p) => p?.heldItem?.kind === 'extinguisher' && p.workingStationKey === key && (p.holdingInteract || p.workPulse > 0.1),
+        );
+
+        if (st.onFire) {
+          rig.fireGroup.visible = true;
+          const flick = Math.sin(animTime * 18 + rig.col);
+          rig.flameMeshes[0].scale.set(1 + flick * 0.08, 0.95 + Math.abs(flick) * 0.28, 1 - flick * 0.08);
+          rig.flameMeshes[0].rotation.y = animTime * 3.5;
+          rig.flameMeshes[1].scale.set(0.76 - flick * 0.06, 0.8 + Math.abs(Math.sin(animTime * 22)) * 0.26, 0.76 + flick * 0.06);
+          rig.flameMeshes[1].rotation.y = -animTime * 4.2;
+          rig.flameMeshes[2].scale.set(0.5 + flick * 0.05, 0.56 + Math.abs(Math.cos(animTime * 26)) * 0.22, 0.5 + flick * 0.05);
+          rig.burner.material = mat.burnerUrgent;
+          if ((st.extinguishProgress || 0) > 0) {
+            rig.bar.update(st.extinguishProgress, mat.barBlue);
+          } else {
+            rig.bar.hide();
+          }
+          if (badgeIdx < badgePool.length) {
             const b = badgePool[badgeIdx++];
-            b.textContent = '!';
-            b.style.background = '#C83E37';
-            projectToScreen(rig.x, 1.85, rig.z, b, 1);
+            b.textContent = '🔥';
+            b.style.background = '#FF4D1F';
+            projectToScreen(rig.x, 1.95, rig.z, b, 1);
           }
         } else {
-          rig.burner.material = mat.burnerIdle;
-          rig.bar.hide();
+          rig.fireGroup.visible = false;
+          if (cooking) {
+            rig.burner.material = mat.burnerHeat;
+            rig.bar.update(st.cookProgress, st.cookProgress > 0.72 ? mat.barGold : mat.barGreen);
+          } else if (burning) {
+            const urgent = st.burnProgress > 0.55;
+            rig.burner.material = urgent && Math.sin(animTime * 18) > 0 ? mat.burnerUrgent : mat.burnerHeat;
+            rig.bar.update(st.burnProgress, urgent && Math.sin(animTime * 18) > 0 ? mat.barRed : mat.barGold);
+            if (urgent && badgeIdx < badgePool.length) {
+              const b = badgePool[badgeIdx++];
+              b.textContent = '!';
+              b.style.background = '#C83E37';
+              projectToScreen(rig.x, 1.85, rig.z, b, 1);
+            }
+          } else {
+            rig.burner.material = mat.burnerIdle;
+            rig.bar.hide();
+          }
+
+          if (emitSteamNow && hasItem && (cooking || (burning && st.burnProgress > 0.35) || st.item.state === 'burnt')) {
+            spawnParticle(
+              rig.x + (Math.random() - 0.5) * 0.25,
+              1.1,
+              rig.z + (Math.random() - 0.5) * 0.25,
+              (Math.random() - 0.5) * 0.2,
+              0.95 + Math.random() * 0.3,
+              (Math.random() - 0.5) * 0.2,
+              st.item.state === 'burnt' ? 'smoke' : 'cream',
+              0.55,
+              st.item.state === 'burnt' ? 1.15 : 0.8,
+              0.4,
+            );
+          }
         }
 
-        if (emitSteamNow && hasItem && (cooking || (burning && st.burnProgress > 0.35) || st.item.state === 'burnt')) {
-          spawnParticle(
-            rig.x + (Math.random() - 0.5) * 0.25,
-            1.1,
-            rig.z + (Math.random() - 0.5) * 0.25,
-            (Math.random() - 0.5) * 0.2,
-            0.95 + Math.random() * 0.3,
-            (Math.random() - 0.5) * 0.2,
-            st.item.state === 'burnt' ? 'smoke' : 'cream',
-            0.55,
-            st.item.state === 'burnt' ? 1.15 : 0.8,
-            0.4,
-          );
+        if (spraying) {
+          rig.foamDecayTimer = Math.max(rig.foamDecayTimer || 0, 0.22);
+        } else if (rig.foamDecayTimer > 0) {
+          rig.foamDecayTimer = Math.max(0, rig.foamDecayTimer - dt);
+        }
+        rig.foamGroup.visible = rig.foamDecayTimer > 0;
+        if (rig.foamGroup.visible) {
+          for (let fi = 0; fi < rig.foamMeshes.length; fi += 1) {
+            const fm = rig.foamMeshes[fi];
+            const ps = 0.85 + Math.sin(animTime * 20 + fi * 1.6) * 0.24;
+            fm.scale.setScalar(ps);
+          }
         }
       }
 
@@ -1314,6 +1529,54 @@ export function createRenderer3D(canvas, options = {}) {
       stunPool[i].classList.add('hidden');
     }
 
+    // Update pooled floor items (zero runtime mesh creation)
+    const floorItems = Array.isArray(state.floorItems) ? state.floorItems : [];
+    for (let i = 0; i < FLOOR_SLOT_POOL_SIZE; i += 1) {
+      const entry = floorSlotPool[i];
+      const fi = floorItems[i];
+      if (fi && fi.item) {
+        entry.slot.setItem(fi.item);
+        entry.slot.group.position.set(fi.x, 0.08 + Math.sin(animTime * 4 + i) * 0.04, fi.y);
+        entry.slot.group.rotation.y = animTime * 1.1 + i;
+        entry.shadow.position.set(fi.x, 0.018, fi.y);
+        entry.shadow.visible = true;
+      } else {
+        entry.slot.setItem(null);
+        entry.shadow.visible = false;
+      }
+    }
+
+    // Update pooled parabolic thrown items
+    for (let i = visualThrows.length - 1; i >= 0; i -= 1) {
+      visualThrows[i].elapsed += dt;
+      if (visualThrows[i].elapsed >= visualThrows[i].duration) {
+        visualThrows.splice(i, 1);
+      }
+    }
+    const activeThrows = Array.isArray(state.thrownItems) && state.thrownItems.length > 0
+      ? state.thrownItems
+      : visualThrows;
+    for (let i = 0; i < THROW_SLOT_POOL_SIZE; i += 1) {
+      const entry = throwSlotPool[i];
+      const th = activeThrows[i];
+      if (th && th.item) {
+        const t = Math.min(1, Math.max(0, (th.elapsed || 0) / Math.max(0.05, th.duration || 0.3)));
+        const arc = Math.sin(Math.PI * t);
+        const x = th.fromX + (th.toX - th.fromX) * t;
+        const z = th.fromY + (th.toY - th.fromY) * t;
+        const y = 0.52 + arc * (th.arcHeight || 0.85);
+        entry.slot.setItem(th.item);
+        entry.slot.group.position.set(x, y, z);
+        entry.slot.group.rotation.y = animTime * 7 + i;
+        entry.shadow.position.set(x, 0.02, z);
+        entry.shadow.scale.setScalar(0.52 - arc * 0.16);
+        entry.shadow.visible = true;
+      } else {
+        entry.slot.setItem(null);
+        entry.shadow.visible = false;
+      }
+    }
+
     // Update pooled collision shockwave ring
     if (shockwaveState.active) {
       shockwaveState.life -= dt;
@@ -1381,6 +1644,7 @@ export function createRenderer3D(canvas, options = {}) {
     badgePool.length = 0;
     namePool.length = 0;
     stunPool.length = 0;
+    visualThrows.length = 0;
     for (const g of geometries) g.dispose();
     for (const m of materials) m.dispose();
     renderer.dispose();

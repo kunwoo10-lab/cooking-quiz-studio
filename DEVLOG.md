@@ -1,5 +1,26 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.6.0 업데이트 — 재료 던지기(패스) & 냄비 화재·소화기 미니 이벤트 (`main`)
+
+- **재료 던지기(패스) 기믹 (`kitchen.js`, `store.js`, `render3d.js`, `render2d.js`, `game.js`, `audio.js`, `index.html`, `style.css`)**:
+  - `canThrowItem`으로 생재료·손질된 재료(`raw` / `chopped`)만 던지기 허용(접시·조리 완료 요리·탄 음식·소화기 던지기 차단, 접시 보존 불변식 유지).
+  - `resolveThrowTrajectory`로 바라보는 방향 약 2.5~3칸(`THROW_MAX_DISTANCE = 2.85`) 포물선 비행 및 착지 규칙 구현: 비행 경로에 빈손·온라인·비기절 같은 모둠 친구가 있으면 즉시 손으로 패스 캐치, 빈 조리대(`counter`)·도마(`chopping`) 위에 안착, 벽·장애물·최대 거리 도달 시 마지막 안전한 빈 바닥 칸(`floorItems`, 최대 16개)에 안전 착지(벽 뚫림·아이템 소실 방지, `사용하기`로 회수 가능).
+  - 태블릿 우측 조작부(`#action-cluster`)를 겹침 없는 **2×2 CSS 그리드**로 개편하여 `🥏 던지기` 버튼(`#btn-throw`, 태블릿 `68×68px` / 데스크톱 `74×74px`, 던질 수 있는 재료를 들었을 때만 강조)을 추가하고, PC 단축키 `Q`를 던지기(`R`은 주문 받기)에 연결.
+  - Web Audio 효과음 `'throw'`('휙!'), `'catch'`('탁!') 추가(기존 언락·음소거 준수).
+- **냄비 화재 + 소화기 미니 이벤트 (`kitchen.js`, `store.js`, `render3d.js`, `render2d.js`, `audio.js`)**:
+  - 화구에서 음식이 탄(`burnt`) 상태로 `6.0초`(`BURNT_FIRE_DELAY`) 이상 방치되면 해당 화구에만 화재(`onFire: true`, 옆 타일 번짐 없음)가 발생해 진화 전까지 사용 불가 상태가 되도록 구현(6초 전 제거 시 화재 예방).
+  - 주방 상단 우측 구석 `(12,0)`에 `F` 타일(`extinguisher_rack`, 이름표 `🧯 소화기`) 거치대 1곳을 배치하고, 소화기를 집어 불난 화구 앞에서 `사용하기`를 `1.0초`(`EXTINGUISH_DURATION`) 홀드하면 거품 스프레이 연출과 함께 진화(`🔥 불 껐다!` 알림 + 효과음 `'fire_start'`/`'extinguish_spray'`/`'fire_extinguished'`). 쓰레기통 폐기 차단 및 퇴장 시 거치대 자동 반납·자체 복구 로직 포함.
+- **갤럭시 탭 S6 Lite 60fps 최적화 & Firebase 호환**:
+  - `render3d.js`: 동적 `PointLight` 및 화재·거품 대량 파티클 생성 없이, 사전 할당된 저폴리 메시(`fireGroup` 불꽃 3개, `foamGroup` 거품 4개, `rackExt`, `floorSlotPool` 16개, `throwSlotPool` 6개)만 가시성·스케일 애니메이션으로 재사용. (`PointLight` 기존 1개 유지, `style.css` 신규 `backdrop-filter` 0건).
+  - 모둠 협동(`cloudStore`) 동기화는 별도 보안 규칙 수정 없이 기존 `rooms/$roomCode/groups/$groupId` 경로(`stations`, `players`, `floorItems`, `lastEvent`) 안에서만 처리.
+- **검증 결과**:
+  - `node --check`(전체 `.js` 모듈): `SYNTAX_OK`.
+  - 회귀 단위 테스트(`patch_a_test.mjs`): **8/8 통과**.
+  - 패치 B 단위 테스트(`patch_b_test.mjs`): **7/7 통과** (`canThrowItem`, 1인 던지기·도마/조리대 안착·바닥 안전 착지 및 회수, 친구 직캐치·비허용 아이템 차단·접시 보존, 6초 화재 발생·비확산·1초 진화·쓰레기통 차단·반납, 모둠 협동 2인+교사 동기화·퇴장 반납·Firebase 쓰기 경로 보안 규칙 위반 0건, Web Audio SFX 5종 언락/음소거 연동, 정적 감사 `🧯 소화기`·`PointLight ≤ 1`·`backdrop-filter ≤ 4`).
+  - 헤드리스 Chrome(`1000×600`, 터치 에뮬레이션): `verify_patch_b_chrome.mjs` 통과 (**콘솔/페이지 에러 0건, 버튼/HUD 겹침 0건**, `#btn-throw 68×68` / `#btn-dash 68×68` / `#btn-order 74×74` / `#btn-use 92×92`, `🧯 소화기` 이름표 노출, `Q 던지기 · R 주문` 안내 및 2D 전환 정상).
+
+---
+
 ## v4.5.0 업데이트 — 연속 서빙 콤보·피버 타임 & 학생별 재미 칭호(MVP) 카드 (`main`)
 
 - **연속 서빙 콤보 & 피버 타임 (`store.js`, `audio.js`, `game.js`, `index.html`, `style.css`)**:

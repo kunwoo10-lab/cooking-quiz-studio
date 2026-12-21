@@ -441,6 +441,29 @@ export function createAudioEngine() {
           playTone(220, 0.14, 'sawtooth', 0.055, 145, 0.08);
         }
         break;
+      case 'throw':
+        playNoise(0.14, 'bandpass', 550, 2200, 0.065, 1.4);
+        playTone(280, 0.1, 'triangle', 0.045, 640);
+        break;
+      case 'catch':
+        playTone(420, 0.055, 'triangle', 0.08, 190);
+        playTone(1180, 0.035, 'sine', 0.045, 880, 0.008);
+        playNoise(0.03, 'bandpass', 1900, 900, 0.04, 1.8);
+        break;
+      case 'fire_start':
+        playNoise(0.28, 'lowpass', 950, 320, 0.07, 0.9);
+        playTone(520, 0.1, 'sawtooth', 0.055, 680);
+        playTone(680, 0.14, 'sawtooth', 0.06, 880, 0.11);
+        break;
+      case 'extinguish_spray':
+        playNoise(0.18, 'bandpass', 2400, 3800, 0.055, 0.7);
+        break;
+      case 'fire_extinguished':
+        playNoise(0.16, 'highpass', 2200, 1100, 0.045, 0.8);
+        playTone(587.33, 0.08, 'triangle', 0.075, null, 0.04);
+        playTone(783.99, 0.09, 'triangle', 0.075, null, 0.11);
+        playTone(1046.5, 0.18, 'sine', 0.085, null, 0.18);
+        break;
       case 'dash':
         playNoise(0.18, 'bandpass', 650, 2600, 0.075, 0.8);
         playTone(340, 0.14, 'triangle', 0.06, 980);

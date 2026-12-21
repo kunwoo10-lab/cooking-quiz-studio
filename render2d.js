@@ -61,6 +61,7 @@ export function createRenderer2D(canvas) {
   const particles = [];
   const popups = [];
   const shockwaves = [];
+  const visualThrows = [];
 
   function spawnParticle(x, y, vx, vy, size, color, life, gravity = 0) {
     if (particles.length >= MAX_PARTICLES) {
@@ -242,6 +243,49 @@ export function createRenderer2D(canvas) {
       case 'pickup':
       case 'drop': {
         if (evt.text) spawnPopup(wx, wy - 0.4, evt.text, evt.color || '#6E4C3B');
+        break;
+      }
+      case 'throw': {
+        if (evt.item && typeof evt.fromX === 'number') {
+          if (visualThrows.length >= 6) visualThrows.shift();
+          visualThrows.push({
+            item: evt.item,
+            fromX: evt.fromX,
+            fromY: evt.fromY,
+            toX: evt.toX,
+            toY: evt.toY,
+            duration: Math.max(0.18, Number(evt.duration) || 0.3),
+            arcHeight: Number(evt.arcHeight) || 0.85,
+            elapsed: 0,
+          });
+        }
+        break;
+      }
+      case 'catch': {
+        if (evt.text) spawnPopup(wx, wy - 0.45, evt.text, evt.color || '#2EC4B6');
+        break;
+      }
+      case 'fire_start': {
+        spawnPopup(wx, wy - 0.6, evt.text || '🔥 화재 발생!', '#FF4D1F', true);
+        break;
+      }
+      case 'extinguish_spray': {
+        for (let i = 0; i < 3; i += 1) {
+          spawnParticle(
+            wx + (Math.random() - 0.5) * 0.4,
+            wy + (Math.random() - 0.5) * 0.35,
+            (Math.random() - 0.5) * 0.9,
+            -0.6 - Math.random() * 0.7,
+            0.075 + Math.random() * 0.04,
+            i % 2 === 0 ? '#FFFFFF' : '#D9F4FF',
+            0.28,
+            -0.2,
+          );
+        }
+        break;
+      }
+      case 'fire_extinguished': {
+        spawnPopup(wx, wy - 0.6, evt.text || '🔥 불 껐다!', '#2E9FD6', true);
         break;
       }
       default:
@@ -662,8 +706,35 @@ export function createRenderer2D(canvas) {
     }
   }
 
+  function drawExtinguisherGraphic(cx, cy, size) {
+    const w = size * 0.38;
+    const h = size * 0.54;
+    // Cylinder body
+    drawFillRoundRect(ctx, cx - w / 2, cy - h * 0.42, w, h, w * 0.35, '#D92B2B');
+    // Caution stripe
+    ctx.fillStyle = '#FFE066';
+    ctx.fillRect(cx - w / 2, cy - h * 0.08, w, h * 0.16);
+    // Top valve & handle
+    drawFillRoundRect(ctx, cx - w * 0.24, cy - h * 0.62, w * 0.48, h * 0.22, 2, '#2B292C');
+    // Nozzle pointing right-down
+    ctx.strokeStyle = '#2B292C';
+    ctx.lineWidth = Math.max(2, size * 0.075);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx + w * 0.14, cy - h * 0.52);
+    ctx.lineTo(cx + w * 0.72, cy - h * 0.36);
+    ctx.stroke();
+    // Subtle highlight
+    ctx.fillStyle = 'rgba(255,255,255,0.28)';
+    ctx.fillRect(cx - w * 0.32, cy - h * 0.3, w * 0.16, h * 0.62);
+  }
+
   function drawItem(cx, cy, size, item) {
     if (!item) return;
+    if (item.kind === 'extinguisher') {
+      drawExtinguisherGraphic(cx, cy, size);
+      return;
+    }
     if (item.kind === 'plate') {
       drawPlateGraphic(cx, cy, size, item);
     } else {
@@ -785,16 +856,18 @@ export function createRenderer2D(canvas) {
         drawStationBase(x, y, s, '#5C5452', '#383230', '#4D4543');
         const heating = st.item && getCookResult(st.item);
         const burning = st.item && isCookedOnStove(st.item);
-        const glowPulse = 0.72 + Math.sin(animTime * (burning ? 14 : 6)) * 0.28;
+        const glowPulse = 0.72 + Math.sin(animTime * (burning || st.onFire ? 14 : 6)) * 0.28;
         // Burner ring
         ctx.beginPath();
         ctx.arc(cx, cy, s * 0.31, 0, Math.PI * 2);
         ctx.fillStyle = '#2B2524';
         ctx.fill();
         ctx.lineWidth = Math.max(2, s * 0.06);
-        ctx.strokeStyle = heating || burning
-          ? `rgba(245, ${burning ? 72 : 128}, 36, ${glowPulse})`
-          : '#6E635E';
+        ctx.strokeStyle = st.onFire
+          ? `rgba(255, 77, 31, ${glowPulse})`
+          : heating || burning
+            ? `rgba(245, ${burning ? 72 : 128}, 36, ${glowPulse})`
+            : '#6E635E';
         ctx.stroke();
         // Inner skillet when occupied
         if (st.item) {
@@ -810,6 +883,32 @@ export function createRenderer2D(canvas) {
         ctx.moveTo(cx + s * 0.26, cy + s * 0.16);
         ctx.lineTo(cx + s * 0.4, cy + s * 0.28);
         ctx.stroke();
+        if (st.onFire) {
+          const fl = Math.sin(animTime * 16 + st.col) * s * 0.04;
+          // Outer red flame
+          ctx.fillStyle = '#FF5A1F';
+          ctx.beginPath();
+          ctx.moveTo(cx - s * 0.28, cy + s * 0.1);
+          ctx.quadraticCurveTo(cx - s * 0.22, cy - s * 0.32 + fl, cx, cy - s * 0.38 - fl);
+          ctx.quadraticCurveTo(cx + s * 0.22, cy - s * 0.32 - fl, cx + s * 0.28, cy + s * 0.1);
+          ctx.closePath();
+          ctx.fill();
+          // Mid orange flame
+          ctx.fillStyle = '#FF9224';
+          ctx.beginPath();
+          ctx.moveTo(cx - s * 0.18, cy + s * 0.1);
+          ctx.quadraticCurveTo(cx - s * 0.12, cy - s * 0.22 - fl, cx + fl * 0.5, cy - s * 0.28 + fl);
+          ctx.quadraticCurveTo(cx + s * 0.14, cy - s * 0.22 + fl, cx + s * 0.18, cy + s * 0.1);
+          ctx.closePath();
+          ctx.fill();
+          // Inner yellow core
+          ctx.fillStyle = '#FFE066';
+          ctx.beginPath();
+          ctx.moveTo(cx - s * 0.09, cy + s * 0.1);
+          ctx.quadraticCurveTo(cx, cy - s * 0.16 + fl, cx + s * 0.09, cy + s * 0.1);
+          ctx.closePath();
+          ctx.fill();
+        }
         break;
       }
 
@@ -925,6 +1024,23 @@ export function createRenderer2D(canvas) {
         break;
       }
 
+      case 'extinguisher_rack': {
+        drawStationBase(x, y, s, '#DDE4E9', '#9AA4AD', '#C83E37');
+        drawFillRoundRect(ctx, x + s * 0.2, y + s * 0.18, s * 0.6, s * 0.5, 6, 'rgba(200, 62, 55, 0.18)');
+        if (st.hasExtinguisher) {
+          drawExtinguisherGraphic(cx, cy - s * 0.04, s * 0.78);
+        } else {
+          ctx.strokeStyle = 'rgba(200, 62, 55, 0.58)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.arc(cx, cy - s * 0.02, s * 0.22, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        break;
+      }
+
       default:
         break;
     }
@@ -949,6 +1065,38 @@ export function createRenderer2D(canvas) {
       }
     }
 
+    // Re-draw animated flames & extinguisher foam above burnt item on fire
+    if (st.type === 'stove' && st.onFire) {
+      const fl = Math.sin(animTime * 16 + st.col) * s * 0.035;
+      ctx.fillStyle = 'rgba(255, 90, 31, 0.88)';
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.24, cy + s * 0.08);
+      ctx.quadraticCurveTo(cx - s * 0.2, cy - s * 0.28 + fl, cx, cy - s * 0.36 - fl);
+      ctx.quadraticCurveTo(cx + s * 0.2, cy - s * 0.28 - fl, cx + s * 0.24, cy + s * 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 224, 102, 0.92)';
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.09, cy + s * 0.06);
+      ctx.quadraticCurveTo(cx, cy - s * 0.16 + fl, cx + s * 0.09, cy + s * 0.06);
+      ctx.closePath();
+      ctx.fill();
+
+      const spraying = Object.values(state.players || {}).some(
+        (p) => p?.heldItem?.kind === 'extinguisher' && p.workingStationKey === st.key && (p.holdingInteract || p.workPulse > 0.1),
+      );
+      if (spraying) {
+        const puffR = s * (0.14 + Math.sin(animTime * 22) * 0.03);
+        ctx.fillStyle = 'rgba(237, 249, 255, 0.88)';
+        ctx.beginPath();
+        ctx.arc(cx - s * 0.16, cy - s * 0.04, puffR * 0.9, 0, Math.PI * 2);
+        ctx.arc(cx + s * 0.16, cy - s * 0.08, puffR * 0.85, 0, Math.PI * 2);
+        ctx.arc(cx, cy - s * 0.18, puffR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      drawBadge(x + s * 0.8, y + s * 0.18, '🔥', '#FF4D1F', '#FFFFFF');
+    }
+
     // Progress bars
     if (st.type === 'chopping' && st.progress > 0) {
       drawProgressBar(x + s * 0.12, y - 6, s * 0.76, 8, st.progress, '#4CA95F');
@@ -956,6 +1104,10 @@ export function createRenderer2D(canvas) {
       drawProgressBar(x + s * 0.12, y - 6, s * 0.76, 8, st.progress, '#DE4B74');
     } else if (st.type === 'sink' && st.washProgress > 0) {
       drawProgressBar(x + s * 0.12, y - 6, s * 0.76, 8, st.washProgress, '#3A97D4');
+    } else if (st.type === 'stove' && st.onFire) {
+      if ((st.extinguishProgress || 0) > 0) {
+        drawProgressBar(x + s * 0.1, y - 7, s * 0.8, 9, st.extinguishProgress, '#3A97D4');
+      }
     } else if (st.type === 'stove' && st.item) {
       if (getCookResult(st.item)) {
         drawProgressBar(x + s * 0.1, y - 7, s * 0.8, 9, st.cookProgress, st.cookProgress > 0.72 ? '#F2A93B' : '#58BC68');
@@ -1379,6 +1531,13 @@ export function createRenderer2D(canvas) {
     animTime += dt;
     updateEffects(state, dt);
 
+    for (let i = visualThrows.length - 1; i >= 0; i -= 1) {
+      visualThrows[i].elapsed += dt;
+      if (visualThrows[i].elapsed >= visualThrows[i].duration) {
+        visualThrows.splice(i, 1);
+      }
+    }
+
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     // 1. Cached static floor & backdrop
     ctx.drawImage(bgCanvas, 0, 0, viewW, viewH);
@@ -1399,6 +1558,26 @@ export function createRenderer2D(canvas) {
       drawStation(st, state, primaryPlayer);
     }
 
+    // 3.25. Floor-landed thrown items
+    if (Array.isArray(state.floorItems) && state.floorItems.length > 0) {
+      for (let i = 0; i < state.floorItems.length; i += 1) {
+        const fi = state.floorItems[i];
+        if (!fi?.item) continue;
+        const px = originX + fi.x * tileSize;
+        const py = originY + fi.y * tileSize;
+        const bob = Math.sin(animTime * 4 + i) * 2.5;
+        ctx.fillStyle = 'rgba(46, 196, 182, 0.22)';
+        ctx.beginPath();
+        ctx.arc(px, py + 2, tileSize * 0.28, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(43, 29, 20, 0.28)';
+        ctx.beginPath();
+        ctx.ellipse(px, py + 5, tileSize * 0.2, tileSize * 0.1, 0, 0, Math.PI * 2);
+        ctx.fill();
+        drawItem(px, py - bob, tileSize * 0.64, fi.item);
+      }
+    }
+
     // 3.5. Waiting customers outside the serving window
     drawWaitingCustomers(state);
 
@@ -1408,6 +1587,27 @@ export function createRenderer2D(canvas) {
     for (const pl of players) {
       pl._showName = showNames;
       drawPlayer(pl);
+    }
+
+    // 4.5. In-flight thrown items along parabolic arc
+    const activeThrows = Array.isArray(state.thrownItems) && state.thrownItems.length > 0
+      ? state.thrownItems
+      : visualThrows;
+    for (let i = 0; i < activeThrows.length; i += 1) {
+      const th = activeThrows[i];
+      if (!th?.item) continue;
+      const t = Math.min(1, Math.max(0, (th.elapsed || 0) / Math.max(0.05, th.duration || 0.3)));
+      const lx = th.fromX + (th.toX - th.fromX) * t;
+      const ly = th.fromY + (th.toY - th.fromY) * t;
+      const arc = Math.sin(Math.PI * t);
+      const sx = originX + lx * tileSize;
+      const sy = originY + ly * tileSize;
+      const lift = arc * (th.arcHeight || 0.85) * tileSize * 0.85;
+      ctx.fillStyle = 'rgba(43, 29, 20, 0.26)';
+      ctx.beginPath();
+      ctx.ellipse(sx, sy + 4, tileSize * (0.22 - arc * 0.06), tileSize * 0.1, 0, 0, Math.PI * 2);
+      ctx.fill();
+      drawItem(sx, sy - lift, tileSize * 0.72, th.item);
     }
 
     // 5. Particles & floating popups
@@ -1426,6 +1626,7 @@ export function createRenderer2D(canvas) {
     particles.length = 0;
     popups.length = 0;
     shockwaves.length = 0;
+    visualThrows.length = 0;
   }
 
   resize();

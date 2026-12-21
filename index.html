@@ -129,7 +129,8 @@
           <span><kbd>WASD</kbd> 이동</span>
           <span><kbd>Shift</kbd> 대시</span>
           <span><kbd>E</kbd>/<kbd>Space</kbd> 사용</span>
-          <span><kbd>Q</kbd> 주문</span>
+          <span><kbd>Q</kbd> 던지기</span>
+          <span><kbd>R</kbd> 주문</span>
           <span><kbd>T</kbd> 시간퀴즈</span>
         </div>
       </div>
@@ -143,16 +144,20 @@
           </div>
         </div>
 
-        <!-- Bottom-right: Ergonomic 3-button tablet thumb arc -->
+        <!-- Bottom-right: Non-overlapping 2x2 tablet thumb cluster -->
         <div id="action-cluster" aria-label="조작 버튼">
-          <button id="btn-order" type="button" class="action-btn action-btn-order">
-            <span id="btn-order-count" class="order-count-badge">2/3</span>
-            <span class="action-title">주문 받기</span>
-            <span id="btn-order-sub" class="action-sub">퀴즈 +50</span>
+          <button id="btn-throw" type="button" class="action-btn action-btn-throw inactive" aria-label="재료 던지기">
+            <span class="action-title">🥏 던지기</span>
+            <span id="btn-throw-sub" class="action-sub">재료 필요</span>
           </button>
           <button id="btn-dash" type="button" class="action-btn action-btn-dash" aria-label="순간 대시">
             <span class="action-title">⚡ 대시</span>
             <span id="btn-dash-sub" class="action-sub">준비!</span>
+          </button>
+          <button id="btn-order" type="button" class="action-btn action-btn-order">
+            <span id="btn-order-count" class="order-count-badge">2/3</span>
+            <span class="action-title">주문 받기</span>
+            <span id="btn-order-sub" class="action-sub">퀴즈 +50</span>
           </button>
           <button id="btn-use" type="button" class="action-btn action-btn-use">
             <span class="action-title">사용하기</span>

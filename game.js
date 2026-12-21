@@ -9,7 +9,7 @@
  * - render2d.js (60Hz optimized 2D canvas renderer)
  */
 
-import { RECIPES, getItemDisplayName, getActionHint } from './kitchen.js';
+import { RECIPES, getItemDisplayName, getActionHint, canThrowItem } from './kitchen.js';
 import {
   isSafeImageSrc,
   extractQuizTokenFromLocation,
@@ -25,6 +25,7 @@ import {
   MAX_ORDERS,
   DEFAULT_PLAYER_ID,
   DIFFICULTY_PRESETS,
+  FLOOR_PICKUP_RADIUS,
   getComboMultiplier,
   isFeverCombo,
   computeMvpAwards,
@@ -82,6 +83,8 @@ const joystickBase = document.getElementById('joystick-base');
 const joystickKnob = document.getElementById('joystick-knob');
 const btnUse = document.getElementById('btn-use');
 const btnUseSub = document.getElementById('btn-use-sub');
+const btnThrow = document.getElementById('btn-throw');
+const btnThrowSub = document.getElementById('btn-throw-sub');
 const btnDash = document.getElementById('btn-dash');
 const btnDashSub = document.getElementById('btn-dash-sub');
 const btnOrder = document.getElementById('btn-order');
@@ -1071,6 +1074,20 @@ function syncHud(state) {
   }
 
   const stunLeft = Number(player?.stunTimer) || 0;
+  const held = player?.heldItem || null;
+  if (btnThrow && btnThrowSub) {
+    const throwable = stunLeft <= 0 && canThrowItem(held);
+    btnThrow.classList.toggle('ready', throwable);
+    btnThrow.classList.toggle('inactive', !throwable);
+    btnThrowSub.textContent = stunLeft > 0
+      ? `💫 ${stunLeft.toFixed(1)}s`
+      : throwable
+        ? '패스·던지기'
+        : held
+          ? '던지기 불가'
+          : '재료 필요';
+  }
+
   if (btnDash && btnDashSub) {
     const dashCd = Number(player?.dashCooldown) || 0;
     if (stunLeft > 0) {
@@ -1092,12 +1109,26 @@ function syncHud(state) {
     toastBanner.className = 'hidden';
   }
 
-  heldText.textContent = getItemDisplayName(player?.heldItem);
+  heldText.textContent = getItemDisplayName(held);
 
   const targetStation = player?.targetStationKey ? state.stations[player.targetStationKey] : null;
+  let floorPickupHint = '';
+  if (stunLeft <= 0 && !targetStation && !held && Array.isArray(state.floorItems) && state.floorItems.length > 0 && player) {
+    let bestFloor = null;
+    let bestDist = Infinity;
+    for (const fi of state.floorItems) {
+      if (!fi?.item) continue;
+      const d = Math.hypot(fi.x - player.x, fi.y - player.y);
+      if (d <= FLOOR_PICKUP_RADIUS && d < bestDist) {
+        bestDist = d;
+        bestFloor = fi;
+      }
+    }
+    if (bestFloor) floorPickupHint = `${getItemDisplayName(bestFloor.item)} 줍기`;
+  }
   btnUseSub.textContent = stunLeft > 0
     ? `💫 기절 ${stunLeft.toFixed(1)}s`
-    : getActionHint(targetStation, player?.heldItem, state.orders, state.settings.quizTrigger);
+    : (floorPickupHint || getActionHint(targetStation, held, state.orders, state.settings.quizTrigger));
 
   btnOrderCount.textContent = `${state.orders.length}/${MAX_ORDERS}`;
   btnOrder.classList.toggle('full', state.orders.length >= MAX_ORDERS);
@@ -1158,6 +1189,12 @@ function requestDash() {
   const state = store.getState();
   if (state.phase !== 'playing' || state.paused || state.activeQuiz || isAnyModalOpen()) return;
   store.dispatch({ type: 'DASH' });
+}
+
+function requestThrow() {
+  const state = store.getState();
+  if (state.phase !== 'playing' || state.paused || state.activeQuiz || isAnyModalOpen()) return;
+  store.dispatch({ type: 'THROW_ITEM' });
 }
 
 function submitQuizChoice(index) {
@@ -1558,6 +1595,13 @@ btnUse.addEventListener('lostpointercapture', (e) => {
   if (e.pointerId === usePointerId) releaseUseButton();
 });
 
+btnThrow?.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'pen' && e.button < 0 && e.buttons === 0) return;
+  e.preventDefault();
+  ensureAudio();
+  requestThrow();
+});
+
 btnDash?.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'pen' && e.button < 0 && e.buttons === 0) return;
   e.preventDefault();
@@ -1686,6 +1730,12 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.code === 'KeyQ' && !e.repeat && state.phase === 'playing' && !state.paused) {
+    ensureAudio();
+    requestThrow();
+    return;
+  }
+
+  if (e.code === 'KeyR' && !e.repeat && state.phase === 'playing' && !state.paused) {
     ensureAudio();
     requestOrderQuiz();
     return;

@@ -3984,3 +3984,88 @@ body[data-input-mode="touch"] .utility-btn {
   font-weight: 700;
   color: var(--ink-muted);
 }
+
+/* v4.6.0: Non-overlapping 2x2 tablet right-thumb cluster with Throw button */
+#action-cluster {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: end;
+  justify-items: center;
+  gap: 10px 12px;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
+}
+
+.action-btn-throw,
+.action-btn-dash,
+.action-btn-order,
+.action-btn-use {
+  margin-bottom: 0;
+}
+
+.action-btn-throw {
+  width: 74px;
+  height: 74px;
+  min-width: 48px;
+  min-height: 48px;
+  background: linear-gradient(155deg, #2EC4B6, #158A82);
+}
+
+.action-btn-throw .action-title {
+  font-size: 13.5px;
+}
+
+.action-btn-throw.ready {
+  opacity: 1;
+  filter: none;
+  box-shadow: 0 6px 16px rgba(21, 138, 130, 0.36), 0 0 0 3px rgba(255, 224, 102, 0.9);
+}
+
+.action-btn-throw.inactive {
+  opacity: 0.54;
+  filter: saturate(0.32) brightness(0.9);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.2);
+}
+
+.action-btn-dash {
+  width: 74px;
+  height: 74px;
+}
+
+.action-btn-order {
+  width: 80px;
+  height: 80px;
+}
+
+.action-btn-use {
+  width: 96px;
+  height: 96px;
+}
+
+@media (max-width: 1080px) and (max-height: 680px) {
+  #action-cluster {
+    gap: 10px 12px;
+    right: 16px;
+    bottom: 14px;
+  }
+
+  .action-btn-throw,
+  .action-btn-dash {
+    width: 68px;
+    height: 68px;
+    margin-bottom: 0;
+  }
+
+  .action-btn-order {
+    width: 74px;
+    height: 74px;
+    margin-bottom: 0;
+  }
+
+  .action-btn-use {
+    width: 92px;
+    height: 92px;
+    margin-bottom: 0;
+  }
+}
+
