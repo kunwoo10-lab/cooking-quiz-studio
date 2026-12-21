@@ -1,4 +1,4 @@
-# DEVLOG — Cooking Quiz Studio (쿠킹 퀴즈 스튜디오)
+# DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
 ## v4.2.1 업데이트 — 전체 코드 버그·동시성·UX 점검 및 수정 (`main`)
 
