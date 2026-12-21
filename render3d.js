@@ -300,6 +300,7 @@ export function createRenderer3D(canvas, options = {}) {
     chefArrow: trackGeo(new THREE.ConeGeometry(0.10, 0.18, 3)),
     blobShadow: trackGeo(new THREE.CircleGeometry(0.36, 16)),
     speedRing: trackGeo(new THREE.RingGeometry(0.39, 0.47, 20)),
+    stunStar: trackGeo(new THREE.OctahedronGeometry(0.075, 0)),
   };
 
   const mat = {
@@ -341,6 +342,8 @@ export function createRenderer3D(canvas, options = {}) {
     arrow: trackMat(new THREE.MeshBasicMaterial({ color: 0xffd152 })),
     blobShadow: trackMat(new THREE.MeshBasicMaterial({ color: 0x2b1d14, transparent: true, opacity: 0.30, depthWrite: false })),
     speedRing: trackMat(new THREE.MeshBasicMaterial({ color: 0x44bef5, transparent: true, opacity: 0.85, depthWrite: false })),
+    stunGold: trackMat(new THREE.MeshBasicMaterial({ color: 0xffd54a })),
+    shockwave: trackMat(new THREE.MeshBasicMaterial({ color: 0xffd152, transparent: true, opacity: 0.9, depthWrite: false })),
   };
 
   const collarMaterials = {
@@ -719,6 +722,18 @@ export function createRenderer3D(canvas, options = {}) {
     speedRing.visible = false;
     root.add(speedRing);
 
+    // Pooled orbiting 3D dizzy stars halo shown during 1s stun
+    const stunHalo = new THREE.Group();
+    stunHalo.position.y = 1.18;
+    stunHalo.visible = false;
+    for (let i = 0; i < 3; i += 1) {
+      const ang = (Math.PI * 2 * i) / 3;
+      const star = new THREE.Mesh(geo.stunStar, mat.stunGold);
+      star.position.set(Math.cos(ang) * 0.28, 0, Math.sin(ang) * 0.28);
+      stunHalo.add(star);
+    }
+    root.add(stunHalo);
+
     const body = new THREE.Group();
     const torso = new THREE.Mesh(geo.chefTorso, mat.chefWhite);
     torso.position.y = 0.28;
@@ -756,12 +771,12 @@ export function createRenderer3D(canvas, options = {}) {
     root.add(body);
     scene.add(root);
 
-    rig = { root, body, collar, shadow, speedRing, heldSlot };
+    rig = { root, body, collar, shadow, speedRing, stunHalo, heldSlot };
     chefRigs.set(id, rig);
     return rig;
   }
 
-  // === 7. Pooled 3D Particles ===
+  // === 7. Pooled 3D Particles & Collision Shockwave ===
   const particlePool = [];
   for (let i = 0; i < MAX_PARTICLES; i += 1) {
     const mesh = new THREE.Mesh(geo.particle, particleMaterials.cream);
@@ -770,6 +785,13 @@ export function createRenderer3D(canvas, options = {}) {
     particlePool.push({ mesh, active: false, vx: 0, vy: 0, vz: 0, gravity: 0, life: 0, maxLife: 1, baseScale: 1 });
   }
   let particleCursor = 0;
+
+  const shockwaveMesh = new THREE.Mesh(geo.speedRing, mat.shockwave);
+  shockwaveMesh.rotation.x = -Math.PI / 2;
+  shockwaveMesh.position.y = 0.08;
+  shockwaveMesh.visible = false;
+  scene.add(shockwaveMesh);
+  const shockwaveState = { mesh: shockwaveMesh, active: false, life: 0, maxLife: 0.38 };
 
   function spawnParticle(wx, wy, wz, vx, vy, vz, matKey, life, scale = 1, gravity = 0) {
     const p = particlePool[particleCursor];
@@ -788,17 +810,18 @@ export function createRenderer3D(canvas, options = {}) {
     p.mesh.visible = true;
   }
 
-  // === 8. Projected HTML Overlay Pools (crisp Korean popups, badges & chef names) ===
+  // === 8. Projected HTML Overlay Pools (crisp Korean popups, badges, stun & chef names) ===
   const popupPool = [];
   const badgePool = [];
   const namePool = [];
+  const stunPool = [];
   if (fxLayer) {
     fxLayer.innerHTML = '';
     for (let i = 0; i < MAX_POPUPS; i += 1) {
       const el = document.createElement('span');
       el.className = 'world-fx-popup hidden';
       fxLayer.appendChild(el);
-      popupPool.push({ el, active: false, x: 0, y: 0, z: 0, life: 0, maxLife: 1 });
+      popupPool.push({ el, active: false, x: 0, y: 0, z: 0, life: 0, maxLife: 1, comic: false });
     }
     for (let i = 0; i < MAX_BADGES; i += 1) {
       const el = document.createElement('span');
@@ -811,6 +834,13 @@ export function createRenderer3D(canvas, options = {}) {
       el.className = 'world-fx-name hidden';
       fxLayer.appendChild(el);
       namePool.push(el);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      const el = document.createElement('span');
+      el.className = 'world-fx-stun hidden';
+      el.textContent = '💫';
+      fxLayer.appendChild(el);
+      stunPool.push(el);
     }
   }
   let popupCursor = 0;
@@ -886,18 +916,20 @@ export function createRenderer3D(canvas, options = {}) {
     return { root, body, torso, moodEl, baseX: pos.x, baseZ: pos.z };
   });
 
-  function spawnPopup(wx, wy, wz, text, color = '#2E211B') {
+  function spawnPopup(wx, wy, wz, text, color = '#2E211B', comic = false) {
     if (popupPool.length === 0 || !text) return;
     const pop = popupPool[popupCursor];
     popupCursor = (popupCursor + 1) % MAX_POPUPS;
     pop.active = true;
+    pop.comic = Boolean(comic);
     pop.x = wx;
     pop.y = wy;
     pop.z = wz;
-    pop.life = 1.05;
-    pop.maxLife = 1.05;
+    pop.life = pop.comic ? 1.25 : 1.05;
+    pop.maxLife = pop.life;
     pop.el.textContent = text;
     pop.el.style.color = color;
+    pop.el.classList.toggle('comic-bonk', pop.comic);
     pop.el.classList.remove('hidden');
   }
 
@@ -997,6 +1029,22 @@ export function createRenderer3D(canvas, options = {}) {
             0,
           );
         }
+        break;
+      }
+      case 'bonk': {
+        const pal = ['gold', 'tomato', 'cream'];
+        for (let i = 0; i < 14; i += 1) {
+          const ang = (Math.PI * 2 * i) / 14 + (Math.random() - 0.5) * 0.25;
+          const spd = 1.6 + Math.random() * 1.4;
+          spawnParticle(wx, 0.9, wz, Math.cos(ang) * spd, 2.0 + Math.random() * 1.1, Math.sin(ang) * spd, pal[i % pal.length], 0.52, 1.1, -5.5);
+        }
+        shockwaveState.active = true;
+        shockwaveState.life = shockwaveState.maxLife;
+        shockwaveState.mesh.position.set(wx, 0.08, wz);
+        shockwaveState.mesh.scale.setScalar(0.35);
+        mat.shockwave.opacity = 0.9;
+        shockwaveState.mesh.visible = true;
+        spawnPopup(wx, 2.28, wz, evt.text || '💥 꽈당!', '#FF4D1F', true);
         break;
       }
       default:
@@ -1211,6 +1259,7 @@ export function createRenderer3D(canvas, options = {}) {
     }
     const showNames = activeIds.size > 1;
     let nameIdx = 0;
+    let stunIdx = 0;
 
     for (const [id, pl] of Object.entries(state.players)) {
       const rig = getOrCreateChefRig(id);
@@ -1218,11 +1267,25 @@ export function createRenderer3D(canvas, options = {}) {
       rig.root.position.set(pl.x, 0, pl.y);
       rig.collar.material = collarMaterials[pl.color] || mat.chefCollar;
       const isDashing = (pl.dashTimer || 0) > 0;
+      const isStunned = (pl.stunTimer || 0) > 0;
       const bob = isDashing ? 0.06 : (pl.moving ? Math.abs(Math.sin(pl.walkPhase)) * 0.09 : Math.sin(animTime * 2.5) * 0.015);
       rig.body.position.y = bob;
       // Local +X is forward in chef body; map (facingX, facingY) -> Three.js (x, z)
       rig.body.rotation.y = Math.atan2(-pl.facingY, pl.facingX);
-      rig.body.rotation.z = isDashing ? -0.28 : 0;
+      if (isStunned) {
+        rig.body.rotation.z = Math.sin(animTime * 24) * 0.22;
+        rig.body.rotation.x = Math.cos(animTime * 19) * 0.14;
+        rig.stunHalo.visible = true;
+        rig.stunHalo.rotation.y = animTime * 7.5;
+        if (stunIdx < stunPool.length) {
+          const stunTag = stunPool[stunIdx++];
+          projectToScreen(pl.x, (showNames ? 2.02 : 1.58) + bob, pl.y, stunTag, 1);
+        }
+      } else {
+        rig.body.rotation.z = isDashing ? -0.28 : 0;
+        rig.body.rotation.x = 0;
+        rig.stunHalo.visible = false;
+      }
       rig.heldSlot.setItem(pl.heldItem);
 
       if (pl.speedBuffTimer > 0 || isDashing) {
@@ -1246,6 +1309,22 @@ export function createRenderer3D(canvas, options = {}) {
 
     for (let i = nameIdx; i < namePool.length; i += 1) {
       namePool[i].classList.add('hidden');
+    }
+    for (let i = stunIdx; i < stunPool.length; i += 1) {
+      stunPool[i].classList.add('hidden');
+    }
+
+    // Update pooled collision shockwave ring
+    if (shockwaveState.active) {
+      shockwaveState.life -= dt;
+      if (shockwaveState.life <= 0) {
+        shockwaveState.active = false;
+        shockwaveState.mesh.visible = false;
+      } else {
+        const prog = 1 - shockwaveState.life / shockwaveState.maxLife;
+        shockwaveState.mesh.scale.setScalar(0.35 + prog * 1.95);
+        mat.shockwave.opacity = Math.max(0, 0.9 * (1 - prog));
+      }
     }
 
     // Update pooled 3D particles
@@ -1274,7 +1353,7 @@ export function createRenderer3D(canvas, options = {}) {
         pop.el.classList.add('hidden');
         continue;
       }
-      pop.y += dt * 0.9;
+      pop.y += dt * (pop.comic ? 0.55 : 0.9);
       const alpha = Math.min(1, (pop.life / pop.maxLife) * 1.4);
       projectToScreen(pop.x, pop.y, pop.z, pop.el, alpha);
     }
@@ -1301,6 +1380,7 @@ export function createRenderer3D(canvas, options = {}) {
     popupPool.length = 0;
     badgePool.length = 0;
     namePool.length = 0;
+    stunPool.length = 0;
     for (const g of geometries) g.dispose();
     for (const m of materials) m.dispose();
     renderer.dispose();

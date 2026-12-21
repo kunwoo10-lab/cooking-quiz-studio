@@ -974,9 +974,13 @@ function syncHud(state) {
     speedBuffBadge.classList.add('hidden');
   }
 
+  const stunLeft = Number(player?.stunTimer) || 0;
   if (btnDash && btnDashSub) {
     const dashCd = Number(player?.dashCooldown) || 0;
-    if (dashCd > 0) {
+    if (stunLeft > 0) {
+      btnDash.classList.add('on-cooldown');
+      btnDashSub.textContent = `💫 ${stunLeft.toFixed(1)}s`;
+    } else if (dashCd > 0) {
       btnDash.classList.add('on-cooldown');
       btnDashSub.textContent = `${dashCd.toFixed(1)}s`;
     } else {
@@ -995,7 +999,9 @@ function syncHud(state) {
   heldText.textContent = getItemDisplayName(player?.heldItem);
 
   const targetStation = player?.targetStationKey ? state.stations[player.targetStationKey] : null;
-  btnUseSub.textContent = getActionHint(targetStation, player?.heldItem, state.orders, state.settings.quizTrigger);
+  btnUseSub.textContent = stunLeft > 0
+    ? `💫 기절 ${stunLeft.toFixed(1)}s`
+    : getActionHint(targetStation, player?.heldItem, state.orders, state.settings.quizTrigger);
 
   btnOrderCount.textContent = `${state.orders.length}/${MAX_ORDERS}`;
   btnOrder.classList.toggle('full', state.orders.length >= MAX_ORDERS);

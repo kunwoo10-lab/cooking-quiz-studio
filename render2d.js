@@ -60,6 +60,7 @@ export function createRenderer2D(canvas) {
   // Fixed-cap effect pools
   const particles = [];
   const popups = [];
+  const shockwaves = [];
 
   function spawnParticle(x, y, vx, vy, size, color, life, gravity = 0) {
     if (particles.length >= MAX_PARTICLES) {
@@ -68,11 +69,12 @@ export function createRenderer2D(canvas) {
     particles.push({ x, y, vx, vy, size, color, life, maxLife: life, gravity });
   }
 
-  function spawnPopup(x, y, text, color = '#2E211B') {
+  function spawnPopup(x, y, text, color = '#2E211B', comic = false) {
     if (popups.length >= MAX_POPUPS) {
       popups.shift();
     }
-    popups.push({ x, y, text, color, life: 1.05, maxLife: 1.05 });
+    const maxLife = comic ? 1.2 : 1.05;
+    popups.push({ x, y, text, color, life: maxLife, maxLife, comic: Boolean(comic) });
   }
 
   function pushEffect(evt) {
@@ -197,6 +199,27 @@ export function createRenderer2D(canvas) {
             0,
           );
         }
+        break;
+      }
+      case 'bonk': {
+        const pal = ['#FFD447', '#FF6B35', '#FFF6D6'];
+        for (let i = 0; i < 14; i += 1) {
+          const ang = (Math.PI * 2 * i) / 14 + (Math.random() - 0.5) * 0.25;
+          const spd = 1.6 + Math.random() * 1.4;
+          spawnParticle(
+            wx,
+            wy - 0.1,
+            Math.cos(ang) * spd,
+            Math.sin(ang) * spd - 0.5,
+            0.08 + Math.random() * 0.04,
+            pal[i % pal.length],
+            0.46 + Math.random() * 0.16,
+            2.6,
+          );
+        }
+        if (shockwaves.length >= 6) shockwaves.shift();
+        shockwaves.push({ x: wx, y: wy, life: 0.36, maxLife: 0.36 });
+        spawnPopup(wx, wy - 0.55, evt.text || '💥 꽈당!', '#FF4D1F', true);
         break;
       }
       case 'burn': {
@@ -1042,8 +1065,13 @@ export function createRenderer2D(canvas) {
       ctx.restore();
     }
 
+    const isStunned = (player.stunTimer || 0) > 0;
+
     ctx.save();
     ctx.translate(px, py - bob);
+    if (isStunned) {
+      ctx.rotate(Math.sin(animTime * 24) * 0.18);
+    }
 
     // Subtle facing arrow ring beneath body
     ctx.save();
@@ -1103,6 +1131,29 @@ export function createRenderer2D(canvas) {
     ctx.stroke();
 
     ctx.restore();
+
+    // Orbiting dizzy stars + emoji above stunned chef
+    if (isStunned) {
+      const cy = py - bob - s * 0.34;
+      const rx = s * 0.28;
+      const ry = s * 0.095;
+      for (let i = 0; i < 3; i += 1) {
+        const orbit = animTime * 7.5 + (Math.PI * 2 * i) / 3;
+        const sx = px + Math.cos(orbit) * rx;
+        const sy = cy + Math.sin(orbit) * ry;
+        ctx.beginPath();
+        ctx.arc(sx, sy, Math.max(3, s * 0.068), 0, Math.PI * 2);
+        ctx.fillStyle = '#FFD54A';
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = '#B56E0C';
+        ctx.stroke();
+      }
+      ctx.font = `${Math.max(14, Math.round(s * 0.3))}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('💫', px, py - bob - (player._showName ? s * 0.72 : s * 0.52));
+    }
 
     // Held item floating cleanly in front of chef
     if (player.heldItem) {
@@ -1180,6 +1231,13 @@ export function createRenderer2D(canvas) {
       p.y += p.vy * dt;
     }
 
+    for (let i = shockwaves.length - 1; i >= 0; i -= 1) {
+      shockwaves[i].life -= dt;
+      if (shockwaves[i].life <= 0) {
+        shockwaves.splice(i, 1);
+      }
+    }
+
     for (let i = popups.length - 1; i >= 0; i -= 1) {
       const pop = popups[i];
       pop.life -= dt;
@@ -1187,11 +1245,25 @@ export function createRenderer2D(canvas) {
         popups.splice(i, 1);
         continue;
       }
-      pop.y -= dt * 0.68;
+      pop.y -= dt * (pop.comic ? 0.42 : 0.68);
     }
   }
 
   function drawEffects() {
+    // Expanding shockwave rings (drawn behind particles)
+    for (const sw of shockwaves) {
+      const prog = 1 - Math.max(0, sw.life / sw.maxLife);
+      const radius = tileSize * (0.28 + prog * 1.15);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 0.9 * (1 - prog));
+      ctx.strokeStyle = '#FFD152';
+      ctx.lineWidth = Math.max(2, (1 - prog) * 7);
+      ctx.beginPath();
+      ctx.arc(originX + sw.x * tileSize, originY + sw.y * tileSize, radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     for (const p of particles) {
       const alpha = Math.max(0, p.life / p.maxLife);
       ctx.globalAlpha = alpha;
@@ -1205,17 +1277,36 @@ export function createRenderer2D(canvas) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const fontSize = Math.max(13, Math.round(tileSize * 0.26));
-    ctx.font = `700 ${fontSize}px "Jua", "Noto Sans KR", sans-serif`;
+    const comicFontSize = Math.max(18, Math.round(tileSize * 0.38));
     for (const pop of popups) {
       const alpha = Math.min(1, (pop.life / pop.maxLife) * 1.4);
       const px = originX + pop.x * tileSize;
       const py = originY + pop.y * tileSize;
       ctx.globalAlpha = alpha;
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = '#FFF9F0';
-      ctx.strokeText(pop.text, px, py);
-      ctx.fillStyle = pop.color;
-      ctx.fillText(pop.text, px, py);
+      if (pop.comic) {
+        const age = pop.maxLife - pop.life;
+        const bounce = age < 0.14 ? 0.72 + (age / 0.14) * 0.52 : Math.max(1.0, 1.24 - (age - 0.14) * 1.2);
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.scale(bounce, bounce);
+        ctx.font = `700 ${comicFontSize}px "Jua", "Noto Sans KR", sans-serif`;
+        ctx.lineWidth = 6;
+        ctx.strokeStyle = '#8F1E0A';
+        ctx.strokeText(pop.text, 0, 2.5);
+        ctx.lineWidth = 4.5;
+        ctx.strokeStyle = '#FFF5B8';
+        ctx.strokeText(pop.text, 0, 0);
+        ctx.fillStyle = pop.color;
+        ctx.fillText(pop.text, 0, 0);
+        ctx.restore();
+      } else {
+        ctx.font = `700 ${fontSize}px "Jua", "Noto Sans KR", sans-serif`;
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#FFF9F0';
+        ctx.strokeText(pop.text, px, py);
+        ctx.fillStyle = pop.color;
+        ctx.fillText(pop.text, px, py);
+      }
     }
     ctx.globalAlpha = 1;
   }
@@ -1334,6 +1425,7 @@ export function createRenderer2D(canvas) {
   function destroy() {
     particles.length = 0;
     popups.length = 0;
+    shockwaves.length = 0;
   }
 
   resize();

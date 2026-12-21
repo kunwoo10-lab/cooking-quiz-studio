@@ -109,6 +109,30 @@ button:focus-visible {
   will-change: transform, opacity;
 }
 
+.world-fx-popup.comic-bonk {
+  font-size: 23px;
+  letter-spacing: 0.02em;
+  color: #FF4D1F;
+  text-shadow:
+    -2px -2px 0 #FFF5B8,
+     2px -2px 0 #FFF5B8,
+    -2px  2px 0 #FFF5B8,
+     2px  2px 0 #FFF5B8,
+     0 4px 0 #8F1E0A,
+     0 6px 14px rgba(46, 20, 12, 0.36);
+}
+
+.world-fx-stun {
+  position: absolute;
+  top: 0;
+  left: 0;
+  font-size: 18px;
+  line-height: 1;
+  pointer-events: none;
+  will-change: transform;
+  filter: drop-shadow(0 2px 3px rgba(46, 33, 27, 0.35));
+}
+
 .world-fx-badge {
   position: absolute;
   top: 0;

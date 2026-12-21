@@ -89,6 +89,11 @@ export const DASH_DURATION = 0.18;
 export const DASH_SPEED_MULTIPLIER = 2.85;
 export const DASH_COOLDOWN = 3.5;
 
+export const CHEF_COLLIDE_RADIUS = PLAYER_RADIUS * 2.05;
+export const STUN_DURATION = 1.0;
+export const STUN_IMMUNITY_DURATION = 0.6;
+export const COLLIDE_KNOCKBACK_DIST = 0.42;
+
 export const TIME_QUIZ_COOLDOWN = 20.0;
 export const TIME_QUIZ_BONUS_FIRST = 20;
 export const TIME_QUIZ_BONUS_RETRY = 12;
@@ -263,6 +268,10 @@ function makePlayer(id, spawn, name = '셰프') {
     dashCooldown: 0,
     dashDirX: 0,
     dashDirY: -1,
+    stunTimer: 0,
+    stunUntil: 0,
+    stunImmuneUntil: 0,
+    knockbackSeq: 0,
   };
 }
 
@@ -1805,6 +1814,11 @@ function buildInitialGroupState(groupId, groupName, existingPlayers = null, sett
         moving: false,
         heldItem: null,
         speedBuffUntil: 0,
+        stunUntil: 0,
+        stunImmuneUntil: 0,
+        knockbackX: 0,
+        knockbackY: 0,
+        knockbackSeq: 0,
         updatedAt: now,
       };
     });
@@ -1856,6 +1870,11 @@ function normalizeGroupForTx(rawGroup) {
         ...p,
         id: uid,
         heldItem: normalizePlateContents(p.heldItem),
+        stunUntil: Number(p.stunUntil) || 0,
+        stunImmuneUntil: Number(p.stunImmuneUntil) || 0,
+        knockbackX: Number(p.knockbackX) || 0,
+        knockbackY: Number(p.knockbackY) || 0,
+        knockbackSeq: Number(p.knockbackSeq) || 0,
       };
     }
   }
@@ -2137,6 +2156,7 @@ export function createCloudStore(options = {}) {
   let posSyncAccum = 0;
   let holdSyncAccum = 0;
   let leaderTickAccum = 0;
+  let dashCollisionInFlight = false;
   let pendingStatsPatch = { interactions: 0, served: 0, washed: 0 };
   let statsFlushTimer = 0;
   let lastRushEmitted = false;
@@ -2157,6 +2177,69 @@ export function createCloudStore(options = {}) {
 
   function serverNow() {
     return Date.now() + (backend.getServerTimeOffset ? backend.getServerTimeOffset() : 0);
+  }
+
+  function isStunned(pl, now = serverNow()) {
+    return Boolean(pl && ((pl.stunTimer || 0) > 0 || (pl.stunUntil || 0) > now));
+  }
+
+  async function commitDashCollision(targetUid, midX, midY, nx, ny, dasherPos, stunUntil, immuneUntil) {
+    if (!roomCode || !myGroupId || !localUid || !targetUid) return;
+    const parsedBase = parseLayout(LAYOUT);
+    const now = serverNow();
+
+    await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+      if (!raw) return undefined;
+      const group = normalizeGroupForTx(raw);
+      const pA = group.players[localUid];
+      const pB = group.players[targetUid];
+      if (!pA || !pB) return undefined;
+      // Guard against duplicate simultaneous head-on bonk transactions
+      if (now < (pA.stunImmuneUntil || 0) || now < (pB.stunImmuneUntil || 0)) {
+        return undefined;
+      }
+
+      const kbX = nx * COLLIDE_KNOCKBACK_DIST;
+      const kbY = ny * COLLIDE_KNOCKBACK_DIST;
+      const targetPos = { x: Number(pB.x) || midX, y: Number(pB.y) || midY };
+      moveWithCollision(
+        { width: parsedBase.width, height: parsedBase.height, grid: parsedBase.grid },
+        targetPos,
+        kbX,
+        kbY,
+      );
+
+      // Update dasher (pA) & collided teammate (pB) while strictly preserving heldItem
+      pA.x = Number(dasherPos.x.toFixed(3));
+      pA.y = Number(dasherPos.y.toFixed(3));
+      pA.moving = false;
+      pA.stunUntil = stunUntil;
+      pA.stunImmuneUntil = immuneUntil;
+      pA.updatedAt = now;
+
+      pB.x = Number(targetPos.x.toFixed(3));
+      pB.y = Number(targetPos.y.toFixed(3));
+      pB.moving = false;
+      pB.stunUntil = stunUntil;
+      pB.stunImmuneUntil = immuneUntil;
+      pB.knockbackX = Number(kbX.toFixed(3));
+      pB.knockbackY = Number(kbY.toFixed(3));
+      pB.knockbackSeq = (Number(pB.knockbackSeq) || 0) + 1;
+      pB.updatedAt = now;
+
+      group.lastEvent = {
+        id: `${now}-bonk-${localUid.slice(0, 4)}-${targetUid.slice(0, 4)}`,
+        at: now,
+        type: 'bonk',
+        x: Number(midX.toFixed(2)),
+        y: Number(midY.toFixed(2)),
+        actorId: localUid,
+        targetId: targetUid,
+        text: '💥 꽈당!',
+        color: '#FF4D1F',
+      };
+      return group;
+    });
   }
 
   function notify() {
@@ -2228,12 +2311,20 @@ export function createCloudStore(options = {}) {
     state.washedCount = norm.washedCount;
 
     // Merge remote players cleanly while keeping local player position smooth
+    const now = serverNow();
     const nextPlayers = {};
     const existing = state.players || {};
     for (const [uid, p] of Object.entries(norm.players)) {
       const prev = existing[uid];
+      const remoteStunUntil = Number(p.stunUntil) || 0;
+      const remoteImmuneUntil = Number(p.stunImmuneUntil) || 0;
+      const remoteKbSeq = Number(p.knockbackSeq) || 0;
+
       if (uid === localUid && prev) {
-        nextPlayers[uid] = {
+        const nextStunUntil = Math.max(prev.stunUntil || 0, remoteStunUntil);
+        const nextImmuneUntil = Math.max(prev.stunImmuneUntil || 0, remoteImmuneUntil);
+        const nextStunTimer = nextStunUntil > now ? (nextStunUntil - now) / 1000 : 0;
+        const mergedLocal = {
           ...prev,
           name: p.name || prev.name,
           color: p.color || prev.color,
@@ -2242,7 +2333,23 @@ export function createCloudStore(options = {}) {
           // Keep smooth local x/y during gameplay unless first sync or phase transition
           x: state.phase === 'playing' ? prev.x : p.x,
           y: state.phase === 'playing' ? prev.y : p.y,
+          stunUntil: nextStunUntil,
+          stunImmuneUntil: nextImmuneUntil,
+          stunTimer: nextStunTimer,
+          knockbackSeq: prev.knockbackSeq || 0,
         };
+        if (state.phase === 'playing' && remoteKbSeq > (prev.knockbackSeq || 0)) {
+          mergedLocal.knockbackSeq = remoteKbSeq;
+          mergedLocal.dashTimer = 0;
+          mergedLocal.moving = false;
+          mergedLocal.workingStationKey = null;
+          // Skip double knockback when a simultaneous head-on dash already knocked locally
+          if (!(prev.stunTimer > 0.7 && Math.abs((prev.stunUntil || 0) - remoteStunUntil) < 350)) {
+            moveWithCollision(state, mergedLocal, Number(p.knockbackX) || 0, Number(p.knockbackY) || 0);
+          }
+          posSyncAccum = 0.08;
+        }
+        nextPlayers[uid] = mergedLocal;
       } else if (prev) {
         nextPlayers[uid] = {
           ...prev,
@@ -2255,6 +2362,10 @@ export function createCloudStore(options = {}) {
           facingX: p.facingX ?? prev.facingX,
           facingY: p.facingY ?? prev.facingY,
           moving: Boolean(p.moving),
+          stunUntil: remoteStunUntil,
+          stunImmuneUntil: remoteImmuneUntil,
+          stunTimer: remoteStunUntil > now ? (remoteStunUntil - now) / 1000 : 0,
+          knockbackSeq: remoteKbSeq,
         };
       } else {
         nextPlayers[uid] = {
@@ -2266,6 +2377,10 @@ export function createCloudStore(options = {}) {
           targetX: p.x,
           targetY: p.y,
           heldItem: p.heldItem,
+          stunUntil: remoteStunUntil,
+          stunImmuneUntil: remoteImmuneUntil,
+          stunTimer: remoteStunUntil > now ? (remoteStunUntil - now) / 1000 : 0,
+          knockbackSeq: remoteKbSeq,
         };
       }
     }
@@ -2296,6 +2411,7 @@ export function createCloudStore(options = {}) {
       if (role === 'student' && state.phase !== 'playing') {
         lastRushEmitted = false;
         lastGameOverEmitted = false;
+        dashCollisionInFlight = false;
         state.phase = 'playing';
         state.paused = false;
         state.isRushTime = false;
@@ -2308,7 +2424,7 @@ export function createCloudStore(options = {}) {
         state.usedQuizIds = [];
         state.washedCount = 0;
         pendingStatsPatch = { interactions: 0, served: 0, washed: 0 };
-        // Snap local player to synchronized spawn & reset movement/dash/buff flags
+        // Snap local player to synchronized spawn & reset movement/dash/buff/stun flags
         const p = roomGroups?.[myGroupId]?.players?.[localUid];
         if (state.players[localUid]) {
           const me = state.players[localUid];
@@ -2319,6 +2435,10 @@ export function createCloudStore(options = {}) {
           me.dashTimer = 0;
           me.dashCooldown = 0;
           me.speedBuffTimer = 0;
+          me.stunTimer = 0;
+          me.stunUntil = 0;
+          me.stunImmuneUntil = 0;
+          me.knockbackSeq = 0;
           me.moveX = 0;
           me.moveY = 0;
           me.moving = false;
@@ -2328,11 +2448,16 @@ export function createCloudStore(options = {}) {
       }
     } else if (roomMeta.status === 'finished') {
       if (state.phase !== 'gameover') {
+        dashCollisionInFlight = false;
         state.phase = 'gameover';
         state.activeQuiz = null;
         const me = state.players[localUid];
         if (me) {
           me.dashTimer = 0;
+          me.stunTimer = 0;
+          me.stunUntil = 0;
+          me.stunImmuneUntil = 0;
+          me.knockbackSeq = 0;
           me.moveX = 0;
           me.moveY = 0;
           me.moving = false;
@@ -2346,6 +2471,7 @@ export function createCloudStore(options = {}) {
         }
       }
     } else if (roomMeta.status === 'lobby') {
+      dashCollisionInFlight = false;
       state.phase = 'title';
       state.activeQuiz = null;
     }
@@ -2970,7 +3096,7 @@ export function createCloudStore(options = {}) {
     if (!roomCode || !myGroupId || state.phase !== 'playing' || state.paused || state.activeQuiz) return;
     if (serverNow() < (Number(roomMeta?.startAt) || 0)) return;
     const player = state.players[localUid];
-    if (!player) return;
+    if (!player || isStunned(player)) return;
 
     const targetKey = findTargetStationKey(state, player);
     player.targetStationKey = targetKey;
@@ -3048,7 +3174,7 @@ export function createCloudStore(options = {}) {
   async function handleHoldWorkPulse(dt) {
     if (!roomCode || !myGroupId || state.phase !== 'playing' || state.paused || state.activeQuiz) return;
     const player = state.players[localUid];
-    if (!player || !player.holdingInteract || player.heldItem || !player.targetStationKey) return;
+    if (!player || isStunned(player) || !player.holdingInteract || player.heldItem || !player.targetStationKey) return;
     const st = state.stations[player.targetStationKey];
     if (!st) return;
     const canChop = st.type === 'chopping' && st.item && getChopResult(st.item);
@@ -3149,6 +3275,7 @@ export function createCloudStore(options = {}) {
         const pl = state.players[localUid];
         if (!pl || state.phase !== 'playing' || state.paused || state.activeQuiz) break;
         if (serverNow() < (Number(roomMeta?.startAt) || 0)) break;
+        if (isStunned(pl)) break;
         if ((pl.dashCooldown || 0) > 0 || (pl.dashTimer || 0) > 0) {
           emit({ type: 'dash_cd' });
           break;
@@ -3417,6 +3544,7 @@ export function createCloudStore(options = {}) {
           state.rushBannerTimer = Math.max(0, state.rushBannerTimer - dt);
         }
         if (now >= endAt && state.phase === 'playing') {
+          dashCollisionInFlight = false;
           state.phase = 'gameover';
           state.activeQuiz = null;
           const me = state.players[localUid];
@@ -3426,6 +3554,10 @@ export function createCloudStore(options = {}) {
             me.moving = false;
             me.holdingInteract = false;
             me.dashTimer = 0;
+            me.stunTimer = 0;
+            me.stunUntil = 0;
+            me.stunImmuneUntil = 0;
+            me.knockbackSeq = 0;
             me.workingStationKey = null;
           }
           flushMemberStats().catch(() => {});
@@ -3441,7 +3573,22 @@ export function createCloudStore(options = {}) {
     const now = serverNow();
     const inCountdown = now < (Number(roomMeta.startAt) || 0);
 
-    // Move local chef smoothly at 60Hz (with dash burst & cooldown)
+    // Update remaining stun duration for local and remote chefs
+    for (const [uid, pl] of Object.entries(state.players)) {
+      const nextStun = (pl.stunUntil || 0) > now ? (pl.stunUntil - now) / 1000 : 0;
+      if (uid === localUid) {
+        const prevTenths = Math.ceil((pl.stunTimer || 0) * 10);
+        const nextTenths = Math.ceil(nextStun * 10);
+        pl.stunTimer = nextStun;
+        if (nextTenths !== prevTenths || (prevTenths > 0 && nextStun === 0)) {
+          notify();
+        }
+      } else {
+        pl.stunTimer = nextStun;
+      }
+    }
+
+    // Move local chef smoothly at 60Hz (with dash burst, cooldown & stun handling)
     const me = state.players[localUid];
     if (me && !inCountdown && !state.activeQuiz) {
       if (me.speedBuffTimer > 0) {
@@ -3452,13 +3599,79 @@ export function createCloudStore(options = {}) {
         me.dashCooldown = Math.max(0, me.dashCooldown - dt);
         if (Math.ceil(me.dashCooldown * 10) !== prevD || me.dashCooldown === 0) notify();
       }
-      if ((me.dashTimer || 0) > 0) {
+
+      const localStunned = isStunned(me, now);
+      if (localStunned) {
+        // Freeze action during stun while keeping moveX/moveY/holdingInteract intact
+        me.dashTimer = 0;
+        me.moving = false;
+        me.workingStationKey = null;
+      } else if ((me.dashTimer || 0) > 0) {
         me.dashTimer = Math.max(0, me.dashTimer - dt);
         me.moving = true;
         me.walkPhase += dt * 22;
         const sx = me.dashDirX * PLAYER_SPEED * DASH_SPEED_MULTIPLIER * dt;
         const sy = me.dashDirY * PLAYER_SPEED * DASH_SPEED_MULTIPLIER * dt;
         moveWithCollision(state, me, sx, sy);
+
+        // Coop-only dash collision against another online teammate
+        if (!dashCollisionInFlight && now >= (me.stunImmuneUntil || 0)) {
+          for (const [uid, other] of Object.entries(state.players)) {
+            if (uid === localUid || other.online === false) continue;
+            if (isStunned(other, now) || now < (other.stunImmuneUntil || 0)) continue;
+            const dx = other.x - me.x;
+            const dy = other.y - me.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist <= CHEF_COLLIDE_RADIUS) {
+              let nx;
+              let ny;
+              if (dist > 0.001) {
+                nx = dx / dist;
+                ny = dy / dist;
+              } else {
+                const dMag = Math.hypot(me.dashDirX, me.dashDirY);
+                if (dMag > 0.001) {
+                  nx = me.dashDirX / dMag;
+                  ny = me.dashDirY / dMag;
+                } else {
+                  nx = 1;
+                  ny = 0;
+                }
+              }
+              const midX = (me.x + other.x) * 0.5;
+              const midY = (me.y + other.y) * 0.5;
+              me.dashTimer = 0;
+              me.moving = false;
+              me.workingStationKey = null;
+              moveWithCollision(state, me, -nx * COLLIDE_KNOCKBACK_DIST, -ny * COLLIDE_KNOCKBACK_DIST);
+
+              const stunUntil = now + Math.round(STUN_DURATION * 1000);
+              const immuneUntil = stunUntil + Math.round(STUN_IMMUNITY_DURATION * 1000);
+              me.stunUntil = stunUntil;
+              me.stunImmuneUntil = immuneUntil;
+              me.stunTimer = STUN_DURATION;
+              other.stunUntil = stunUntil;
+              other.stunImmuneUntil = immuneUntil;
+              other.stunTimer = Math.max(other.stunTimer || 0, STUN_DURATION);
+
+              dashCollisionInFlight = true;
+              commitDashCollision(
+                uid,
+                midX,
+                midY,
+                nx,
+                ny,
+                { x: me.x, y: me.y },
+                stunUntil,
+                immuneUntil,
+              ).catch(() => {}).finally(() => {
+                dashCollisionInFlight = false;
+              });
+              notify();
+              break;
+            }
+          }
+        }
       } else {
         const speedMult = me.speedBuffTimer > 0 ? QUIZ_SPEED_BUFF_MULTIPLIER : 1.0;
         const mag = Math.hypot(me.moveX, me.moveY);
@@ -3496,8 +3709,8 @@ export function createCloudStore(options = {}) {
         }).catch(() => {});
       }
 
-      // Throttled hold-to-work pulse (~180ms)
-      if (me.holdingInteract) {
+      // Throttled hold-to-work pulse (~180ms), paused while stunned without clearing holdingInteract
+      if (!isStunned(me, now) && me.holdingInteract) {
         holdSyncAccum += dt;
         if (holdSyncAccum >= 0.18) {
           const pulseDt = holdSyncAccum;
@@ -3844,6 +4057,11 @@ export function createCloudStore(options = {}) {
         facingY: -1,
         moving: false,
         heldItem: null,
+        stunUntil: 0,
+        stunImmuneUntil: 0,
+        knockbackX: 0,
+        knockbackY: 0,
+        knockbackSeq: 0,
         updatedAt: now,
       };
       if (!room.members) room.members = {};

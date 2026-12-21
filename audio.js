@@ -388,6 +388,17 @@ export function createAudioEngine() {
       case 'dash_cd':
         playTone(180, 0.04, 'triangle', 0.03, 140);
         break;
+      case 'bonk':
+        // Low impact thud + soft noise puff
+        playTone(155, 0.12, 'triangle', 0.11, 52);
+        playNoise(0.09, 'lowpass', 720, 180, 0.085, 1.0);
+        // Cartoon '띠용~' spring pitch bend
+        playTone(230, 0.24, 'sine', 0.085, 620, 0.055);
+        playTone(580, 0.2, 'triangle', 0.06, 310, 0.16);
+        // Dizzy star twinkle
+        playTone(1174, 0.08, 'sine', 0.04, 1568, 0.24);
+        playTone(1396, 0.1, 'sine', 0.035, 1760, 0.32);
+        break;
       case 'new_order':
         playTone(659, 0.1, 'sine', 0.06);
         playTone(880, 0.14, 'sine', 0.06, null, 0.09);

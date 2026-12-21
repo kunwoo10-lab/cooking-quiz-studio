@@ -1,5 +1,25 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.4.0 업데이트 — 모둠 협동 대시 충돌 '💥 꽈당!' 연출·효과음·1초 기절 동기화 (`main`)
+
+- **충돌 판정·기절·동기화 (`store.js`)**:
+  - 모둠 협동 멀티플레이(`cloudStore`) 전용 대시(`DASH`) 중 같은 모둠 온라인 요리사와 충돌(`CHEF_COLLIDE_RADIUS = PLAYER_RADIUS * 2.05`) 시 양쪽 모두 반대 방향 짧은 넉백(`COLLIDE_KNOCKBACK_DIST = 0.42`, 기존 0.14타일 서브스텝 `moveWithCollision` 재사용으로 벽·카운터 뚫림/끼임 원천 차단) + `1.0초` 기절(`STUN_DURATION`, 이동·대시·상호작용 불가) + 스턴 해제 후 `0.6초` 재충돌 무적(`STUN_IMMUNITY_DURATION`)을 적용. 1인 모드(`localStore`)는 전혀 영향 없음.
+  - 수업 스트레스 완화를 위해 들고 있던 재료·접시(`heldItem`)를 절대 떨어뜨리지 않고 유지하며, 스턴 중에도 조이스틱·홀드 입력(`moveX`/`moveY`/`holdingInteract`)을 초기화하지 않아 1초 종료 직후 자연스럽게 조작 복구.
+  - 별도 Firebase 보안 규칙 변경 없이 기존 `rooms/$roomCode/groups/$groupId` 노드(`players/$uid`의 `stunUntil`·`stunImmuneUntil`·`knockbackX/Y`·`knockbackSeq`, `lastEvent`의 `bonk`) 트랜잭션으로 동기화하고, 동시 정면 대시 시 중복 `bonk` 및 이중 넉백을 방지.
+  - 라운드 전환/종료/대기실 복귀 시 `dashCollisionInFlight`와 기절 상태를 초기화하고, `joinGroup`·`buildInitialGroupState`·`normalizeGroupForTx`에서 필드를 정규화.
+- **시각 이펙트·효과음·HUD (`render3d.js`, `render2d.js`, `style.css`, `audio.js`, `game.js`, `version.json`)**:
+  - `render3d.js`: 초기 1회 생성·풀링 재사용 기반 `stunHalo`(3개 회전 별)·`shockwaveMesh`(충격파 링)·`stunPool`(`💫`, 이름표 표시 시 상단 높이 분리)·14개 방사형 파티클·만화풍 `💥 꽈당!` 팝업(`.world-fx-popup.comic-bonk`, `2.28` 높이 배치)·비틀거림 연출 추가.
+  - `render2d.js`: 확장 충격파 링(`shockwaves`), 바운스 애니메이션이 포함된 만화풍 `💥 꽈당!` 팝업, 비틀거림 회전 + 머리 위 공전 별 + `💫` 연출 추가.
+  - `audio.js`: Web Audio API 기반 코믹 `'bonk'` 효과음(둔탁한 쿵 + 노이즈 + `'띠용~'` 피치 벤드 + 별 반짝임 5음 + 1노이즈) 추가, 기존 `unlocked`·음소거 설정과 연동.
+  - `game.js`: 스턴 중 우하단 `대시`/`사용하기` 보조 라벨에 `💫 0.Xs` / `💫 기절 0.Xs` 카운트다운 표시(입력 미초기화).
+- **검증 결과**:
+  - `node --check`(JS 모듈 12개): `SYNTAX_OK`.
+  - 회귀: `rank_test.mjs` **39/39**, `dom_test.mjs` 전 항목 통과(`ERRORS: none`), `v43_test.mjs` **35/35**, `qa_v431_test.mjs` **45/45**.
+  - 대시 충돌 단위 테스트(`bonk_test.mjs`): **22/22 통과** (단일 `bonk` 이벤트, 1초 스턴, 반대 넉백, `heldItem` 보존, 스턴 중 입력 차단 및 해제 후 자동 복구, 0.6초 무적 유예/만료 후 재충돌, 벽 인접 넉백 클램프, 동시 정면 대시 중복 방지, 1인 모드 미영향, `bonk` SFX 언락·음소거 연동).
+  - 헤드리스 Chrome 태블릿 시나리오(`1000×600`, `has_touch=True`): `verify_bonk_chrome.py` **9/9 통과**, `verify_qa_v431.py` **20/20 통과** (`PAGE_ERRORS: 0`, `CONSOLE_ERRORS: 0`, `NotAllowedError: 0`, `bonk_3d.png`/`bonk_2d.png` 육안 검증 완료).
+
+---
+
 ## v4.3.1 업데이트 — 초등 교실 수업 기준 전수 QA 및 버그 수정 (`main`)
 
 - **치명(Critical) 버그 수정**:
