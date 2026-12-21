@@ -1019,6 +1019,7 @@ export function createRenderer3D(canvas, options = {}) {
     camera.position.set(WORLD_WIDTH / 2, 14.3 * distScale, WORLD_HEIGHT / 2 + 12.1 * distScale);
     camera.lookAt(WORLD_WIDTH / 2, 0.2, WORLD_HEIGHT / 2 - 0.72);
     camera.updateProjectionMatrix();
+    camera.updateMatrixWorld(true);
 
     // Project fixed station label positions once per resize (zero per-frame projection!)
     for (const lbl of stationLabels) {
@@ -1294,6 +1295,12 @@ export function createRenderer3D(canvas, options = {}) {
     destroyed = true;
     canvas.removeEventListener('webglcontextlost', handleContextLost);
     if (fxLayer) fxLayer.innerHTML = '';
+    customerShirtCache.clear();
+    chefRigs.clear();
+    stationLabels.length = 0;
+    popupPool.length = 0;
+    badgePool.length = 0;
+    namePool.length = 0;
     for (const g of geometries) g.dispose();
     for (const m of materials) m.dispose();
     renderer.dispose();

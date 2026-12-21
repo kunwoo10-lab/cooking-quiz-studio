@@ -201,6 +201,8 @@ let exitOpen = false;
 let lastFrameTime = performance.now();
 let lastHudTick = 0;
 let lastTimeDeltaSeq = 0;
+let wasQuizOpen = false;
+let lastSyncedPhase = 'title';
 
 function updateActiveSetLabels() {
   const st = store.getState();
@@ -517,11 +519,16 @@ function syncOrders(state) {
 function syncQuizOverlay(state) {
   const aq = state.activeQuiz;
   if (!aq) {
+    wasQuizOpen = false;
     questionOverlay.classList.add('hidden');
     renderedQuizKey = null;
     return;
   }
 
+  if (!wasQuizOpen) {
+    wasQuizOpen = true;
+    resetAllInputs();
+  }
   questionOverlay.classList.remove('hidden');
   const { quiz, mode, wrongIndices, solved, firstTryCorrect, feedbackMessage } = aq;
   const isCoop = store.getMeta?.().adapter === 'cloudStore';
@@ -906,6 +913,12 @@ function syncGameOver(state) {
 }
 
 function syncHud(state) {
+  if (state.phase !== lastSyncedPhase) {
+    if (lastSyncedPhase === 'playing' && state.phase !== 'playing') {
+      resetAllInputs();
+    }
+    lastSyncedPhase = state.phase;
+  }
   bodyEl.dataset.phase = state.phase;
   applyInputMode();
 
@@ -1030,14 +1043,12 @@ function isAnyModalOpen() {
 function requestOrderQuiz() {
   const state = store.getState();
   if (state.phase !== 'playing' || state.paused || state.activeQuiz || isAnyModalOpen()) return;
-  resetAllInputs();
   store.dispatch({ type: 'OPEN_ORDER_QUIZ' });
 }
 
 function requestTimeQuiz() {
   const state = store.getState();
   if (state.phase !== 'playing' || state.paused || state.activeQuiz || isAnyModalOpen()) return;
-  resetAllInputs();
   store.dispatch({ type: 'OPEN_TIME_QUIZ' });
 }
 
@@ -1330,21 +1341,25 @@ let joystickOriginX = 0;
 let joystickOriginY = 0;
 
 function releaseJoystick() {
+  const pid = joystickPointerId;
   joystickPointerId = null;
+  if (pid !== null) {
+    try { joystickZone.releasePointerCapture(pid); } catch { /* ignore */ }
+  }
   joystickZone.classList.remove('active');
   joystickKnob.style.transform = 'translate3d(0, 0, 0)';
   store.dispatch({ type: 'SET_PLAYER_INPUT', payload: { moveX: 0, moveY: 0 } });
 }
 
 joystickZone.addEventListener('pointerdown', (e) => {
-  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isRankingOpen()) return;
-  if (e.pointerType === 'pen' && e.buttons === 0) return;
+  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || isAnyModalOpen()) return;
+  if (e.pointerType === 'pen' && e.button < 0 && e.buttons === 0) return;
   if (joystickPointerId !== null) return;
   e.preventDefault();
   ensureAudio();
 
   joystickPointerId = e.pointerId;
-  joystickZone.setPointerCapture(e.pointerId);
+  try { joystickZone.setPointerCapture(e.pointerId); } catch { /* ignore */ }
 
   const zoneRect = joystickZone.getBoundingClientRect();
   const minX = 68;
@@ -1405,21 +1420,30 @@ joystickZone.addEventListener('lostpointercapture', (e) => {
 let usePointerId = null;
 
 function releaseUseButton() {
+  const pid = usePointerId;
   usePointerId = null;
+  if (pid !== null) {
+    try { btnUse.releasePointerCapture(pid); } catch { /* ignore */ }
+  }
   btnUse.classList.remove('pressed');
   store.dispatch({ type: 'INTERACT_HOLD', payload: { active: false } });
 }
 
 btnUse.addEventListener('pointerdown', (e) => {
-  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isRankingOpen()) return;
-  if (e.pointerType === 'pen' && e.buttons === 0) return;
+  if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || isAnyModalOpen()) return;
+  if (e.pointerType === 'pen' && e.button < 0 && e.buttons === 0) return;
   e.preventDefault();
   ensureAudio();
   usePointerId = e.pointerId;
-  btnUse.setPointerCapture(e.pointerId);
+  try { btnUse.setPointerCapture(e.pointerId); } catch { /* ignore */ }
   btnUse.classList.add('pressed');
   store.dispatch({ type: 'INTERACT_PRESS' });
-  store.dispatch({ type: 'INTERACT_HOLD', payload: { active: true } });
+  const after = store.getState();
+  if (after.phase === 'playing' && !after.paused && !after.activeQuiz) {
+    store.dispatch({ type: 'INTERACT_HOLD', payload: { active: true } });
+  } else {
+    releaseUseButton();
+  }
 });
 
 btnUse.addEventListener('pointerup', (e) => {
@@ -1433,18 +1457,27 @@ btnUse.addEventListener('lostpointercapture', (e) => {
 });
 
 btnDash?.addEventListener('pointerdown', (e) => {
-  if (e.pointerType === 'pen' && e.buttons === 0) return;
+  if (e.pointerType === 'pen' && e.button < 0 && e.buttons === 0) return;
   e.preventDefault();
   ensureAudio();
   requestDash();
 });
 
 btnOrder.addEventListener('pointerdown', (e) => {
-  if (e.pointerType === 'pen' && e.buttons === 0) return;
+  if (e.pointerType === 'pen' && e.button < 0 && e.buttons === 0) return;
   e.preventDefault();
   ensureAudio();
   requestOrderQuiz();
 });
+
+window.addEventListener('pointerup', (e) => {
+  if (e.pointerId === joystickPointerId) releaseJoystick();
+  if (e.pointerId === usePointerId) releaseUseButton();
+}, { passive: true });
+window.addEventListener('pointercancel', (e) => {
+  if (e.pointerId === joystickPointerId) releaseJoystick();
+  if (e.pointerId === usePointerId) releaseUseButton();
+}, { passive: true });
 
 // Keyboard support (simultaneous with touch/S-Pen, guarded during Studio/form typing)
 const pressedKeys = new Set();
@@ -1509,8 +1542,8 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  // Never intercept typing inside Question Studio, Classroom modals, or form controls
-  if (studio.isOpen() || classroom.isModalOpen() || isTypingTarget(e.target)) {
+  // Never intercept typing or gameplay keys while any modal is open
+  if (isAnyModalOpen() || isTypingTarget(e.target)) {
     return;
   }
 
@@ -1542,7 +1575,10 @@ window.addEventListener('keydown', (e) => {
     if (!e.repeat && state.phase === 'playing' && !state.paused) {
       ensureAudio();
       store.dispatch({ type: 'INTERACT_PRESS' });
-      store.dispatch({ type: 'INTERACT_HOLD', payload: { active: true } });
+      const after = store.getState();
+      if (after.phase === 'playing' && !after.paused && !after.activeQuiz) {
+        store.dispatch({ type: 'INTERACT_HOLD', payload: { active: true } });
+      }
     }
     return;
   }
@@ -1589,6 +1625,9 @@ document.addEventListener('visibilitychange', () => {
 });
 
 window.addEventListener('resize', () => {
+  if (activeRenderer) activeRenderer.resize();
+});
+window.visualViewport?.addEventListener('resize', () => {
   if (activeRenderer) activeRenderer.resize();
 });
 window.addEventListener('orientationchange', () => {

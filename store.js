@@ -369,6 +369,22 @@ function collidesWithWorld(state, x, y, radius = PLAYER_RADIUS) {
   return false;
 }
 
+function moveWithCollision(state, player, stepX, stepY) {
+  const dist = Math.hypot(stepX, stepY);
+  if (dist <= 0) return;
+  const steps = Math.max(1, Math.ceil(dist / 0.14));
+  const dx = stepX / steps;
+  const dy = stepY / steps;
+  for (let i = 0; i < steps; i += 1) {
+    if (dx !== 0 && !collidesWithWorld(state, player.x + dx, player.y)) {
+      player.x += dx;
+    }
+    if (dy !== 0 && !collidesWithWorld(state, player.x, player.y + dy)) {
+      player.y += dy;
+    }
+  }
+}
+
 function findTargetStationKey(state, player) {
   const fx = player.facingX;
   const fy = player.facingY;
@@ -512,6 +528,7 @@ export function createLocalStore(options = {}) {
   }
 
   function finishGame() {
+    if (state.phase === 'gameover') return;
     state.phase = 'gameover';
     state.paused = false;
     state.activeQuiz = null;
@@ -1035,12 +1052,7 @@ export function createLocalStore(options = {}) {
       case 'PAUSE_GAME': {
         if (state.phase === 'playing') {
           state.paused = true;
-          for (const pl of Object.values(state.players)) {
-            pl.holdingInteract = false;
-            pl.moveX = 0;
-            pl.moveY = 0;
-            pl.moving = false;
-          }
+          freezeAllPlayers();
           notify();
         }
         break;
@@ -1065,6 +1077,11 @@ export function createLocalStore(options = {}) {
         if (!player) break;
         const mx = Number.isFinite(payload.moveX) ? payload.moveX : 0;
         const my = Number.isFinite(payload.moveY) ? payload.moveY : 0;
+        if ((mx !== 0 || my !== 0) && (state.phase !== 'playing' || state.paused || state.activeQuiz)) {
+          player.moveX = 0;
+          player.moveY = 0;
+          break;
+        }
         const mag = Math.hypot(mx, my);
         if (mag > 1) {
           player.moveX = mx / mag;
@@ -1084,6 +1101,11 @@ export function createLocalStore(options = {}) {
       case 'INTERACT_HOLD': {
         const player = state.players[actorId];
         if (!player) break;
+        if (payload.active && (state.phase !== 'playing' || state.paused || state.activeQuiz)) {
+          player.holdingInteract = false;
+          player.workingStationKey = null;
+          break;
+        }
         player.holdingInteract = Boolean(payload.active);
         if (!player.holdingInteract) {
           player.workingStationKey = null;
@@ -1221,7 +1243,7 @@ export function createLocalStore(options = {}) {
         const targetPlayer = state.players[aq.pendingServe?.actorId || actorId] || state.players[DEFAULT_PLAYER_ID];
         if (aq.firstTryCorrect) {
           state.quizStats.firstTryCorrect += 1;
-          aq.earnedBonusScore = QUIZ_BONUS_SCORE;
+          aq.earnedBonusScore = aq.mode === 'time' ? 0 : QUIZ_BONUS_SCORE;
           if (targetPlayer) {
             targetPlayer.speedBuffTimer = QUIZ_SPEED_BUFF_DURATION;
             aq.grantedSpeedBuff = true;
@@ -1318,6 +1340,15 @@ export function createLocalStore(options = {}) {
         const next = { ...settings };
         if (typeof payload.soundEnabled === 'boolean') {
           next.soundEnabled = payload.soundEnabled;
+        }
+        if (typeof payload.bgmEnabled === 'boolean') {
+          next.bgmEnabled = payload.bgmEnabled;
+        }
+        if (payload.bgmVolume !== undefined && Number.isFinite(Number(payload.bgmVolume))) {
+          next.bgmVolume = clamp(Number(payload.bgmVolume), 0, 1);
+        }
+        if (typeof payload.showLabels === 'boolean') {
+          next.showLabels = payload.showLabels;
         }
         if (['auto', 'always', 'hidden'].includes(payload.touchMode)) {
           next.touchMode = payload.touchMode;
@@ -1455,12 +1486,7 @@ export function createLocalStore(options = {}) {
         player.walkPhase += dt * 22;
         const dStepX = player.dashDirX * PLAYER_SPEED * DASH_SPEED_MULTIPLIER * dt;
         const dStepY = player.dashDirY * PLAYER_SPEED * DASH_SPEED_MULTIPLIER * dt;
-        if (!collidesWithWorld(state, player.x + dStepX, player.y)) {
-          player.x += dStepX;
-        }
-        if (!collidesWithWorld(state, player.x, player.y + dStepY)) {
-          player.y += dStepY;
-        }
+        moveWithCollision(state, player, dStepX, dStepY);
       } else {
         const speedMult = player.speedBuffTimer > 0 ? QUIZ_SPEED_BUFF_MULTIPLIER : 1.0;
         const mag = Math.hypot(player.moveX, player.moveY);
@@ -1475,13 +1501,7 @@ export function createLocalStore(options = {}) {
 
           const stepX = nx * PLAYER_SPEED * speedMult * speedScale * dt;
           const stepY = ny * PLAYER_SPEED * speedMult * speedScale * dt;
-
-          if (!collidesWithWorld(state, player.x + stepX, player.y)) {
-            player.x += stepX;
-          }
-          if (!collidesWithWorld(state, player.x, player.y + stepY)) {
-            player.y += stepY;
-          }
+          moveWithCollision(state, player, stepX, stepY);
         } else {
           player.moving = false;
         }
@@ -1797,6 +1817,7 @@ function buildInitialGroupState(groupId, groupName, existingPlayers = null, sett
   const starter2 = pickRandomRecipe([{ recipeId: starter1.id }], false);
   const order2 = createOrder(starter2, 2, {
     orderTimeScale: DIFFICULTY_PRESETS[settings.difficultyPreset]?.orderTimeScale || 1.0,
+    usedCustomerIds: [order1.customer?.id].filter(Boolean),
   });
 
   return {
@@ -1838,6 +1859,10 @@ function normalizeGroupForTx(rawGroup) {
       };
     }
   }
+  const orders = normalizeList(g.orders).map((o) => ({
+    ...o,
+    ingredients: normalizeList(o?.ingredients),
+  }));
   return {
     id: g.id || 'g1',
     name: g.name || '1모둠',
@@ -1850,7 +1875,7 @@ function normalizeGroupForTx(rawGroup) {
     washedCount: Number(g.washedCount) || 0,
     nextOrderUid: Number(g.nextOrderUid) || 1,
     autoOrderAt: Number(g.autoOrderAt) || 0,
-    orders: normalizeList(g.orders),
+    orders,
     pendingDirtyPlates: normalizeList(g.pendingDirtyPlates),
     stations,
     players,
@@ -2283,18 +2308,38 @@ export function createCloudStore(options = {}) {
         state.usedQuizIds = [];
         state.washedCount = 0;
         pendingStatsPatch = { interactions: 0, served: 0, washed: 0 };
-        // Snap local player to synchronized spawn
+        // Snap local player to synchronized spawn & reset movement/dash/buff flags
         const p = roomGroups?.[myGroupId]?.players?.[localUid];
-        if (p && state.players[localUid]) {
-          state.players[localUid].x = p.x;
-          state.players[localUid].y = p.y;
+        if (state.players[localUid]) {
+          const me = state.players[localUid];
+          if (p) {
+            me.x = p.x;
+            me.y = p.y;
+          }
+          me.dashTimer = 0;
+          me.dashCooldown = 0;
+          me.speedBuffTimer = 0;
+          me.moveX = 0;
+          me.moveY = 0;
+          me.moving = false;
+          me.holdingInteract = false;
+          me.workingStationKey = null;
         }
       }
     } else if (roomMeta.status === 'finished') {
       if (state.phase !== 'gameover') {
         state.phase = 'gameover';
         state.activeQuiz = null;
-        flushMemberStats();
+        const me = state.players[localUid];
+        if (me) {
+          me.dashTimer = 0;
+          me.moveX = 0;
+          me.moveY = 0;
+          me.moving = false;
+          me.holdingInteract = false;
+          me.workingStationKey = null;
+        }
+        flushMemberStats().catch(() => {});
         if (!lastGameOverEmitted) {
           lastGameOverEmitted = true;
           emit({ type: 'gameover', score: state.score });
@@ -2947,6 +2992,7 @@ export function createCloudStore(options = {}) {
         player.moveY = 0;
         player.moving = false;
         player.holdingInteract = false;
+        player.dashTimer = 0;
         state.activeQuiz = {
           mode: 'serve',
           quiz,
@@ -3070,6 +3116,11 @@ export function createCloudStore(options = {}) {
         if (!pl) break;
         const mx = Number.isFinite(payload.moveX) ? payload.moveX : 0;
         const my = Number.isFinite(payload.moveY) ? payload.moveY : 0;
+        if ((mx !== 0 || my !== 0) && (state.phase !== 'playing' || state.paused || state.activeQuiz)) {
+          pl.moveX = 0;
+          pl.moveY = 0;
+          break;
+        }
         const mag = Math.hypot(mx, my);
         pl.moveX = mag > 1 ? mx / mag : mx;
         pl.moveY = mag > 1 ? my / mag : my;
@@ -3077,13 +3128,18 @@ export function createCloudStore(options = {}) {
       }
 
       case 'INTERACT_PRESS': {
-        handleInteractPressCloud();
+        handleInteractPressCloud().catch(() => {});
         break;
       }
 
       case 'INTERACT_HOLD': {
         const pl = state.players[localUid];
         if (!pl) break;
+        if (payload.active && (state.phase !== 'playing' || state.paused || state.activeQuiz)) {
+          pl.holdingInteract = false;
+          pl.workingStationKey = null;
+          break;
+        }
         pl.holdingInteract = Boolean(payload.active);
         if (!pl.holdingInteract) pl.workingStationKey = null;
         break;
@@ -3163,7 +3219,7 @@ export function createCloudStore(options = {}) {
           break;
         }
         if (state.settings.quizTrigger === 'serve') {
-          commitGroupOrder();
+          commitGroupOrder().catch(() => {});
           break;
         }
         const quiz = pickQuizFromRoom();
@@ -3173,6 +3229,7 @@ export function createCloudStore(options = {}) {
           pl.moveY = 0;
           pl.moving = false;
           pl.holdingInteract = false;
+          pl.dashTimer = 0;
         }
         state.activeQuiz = {
           mode: 'order',
@@ -3203,7 +3260,7 @@ export function createCloudStore(options = {}) {
           aq.wrongIndices.push(idx);
           state.quizStats.wrongAttempts += 1;
           aq.feedbackMessage = '아쉬워요! 다른 보기를 골라 다시 도전해 보세요.';
-          recordQuizStat({ wrong: 1 });
+          recordQuizStat({ wrong: 1 }).catch(() => {});
           emit({ type: 'quiz_fail', text: '다시 도전!' });
           notify();
           break;
@@ -3213,7 +3270,7 @@ export function createCloudStore(options = {}) {
         aq.firstTryCorrect = aq.attempts === 0;
         state.quizStats.asked += 1;
         state.quizStats.correct += 1;
-        recordQuizStat({ asked: 1, correct: 1, firstTry: aq.firstTryCorrect ? 1 : 0 });
+        recordQuizStat({ asked: 1, correct: 1, firstTry: aq.firstTryCorrect ? 1 : 0 }).catch(() => {});
 
         const pl = state.players[localUid];
         if (aq.firstTryCorrect) {
@@ -3231,7 +3288,7 @@ export function createCloudStore(options = {}) {
           state.timeQuizCooldown = TIME_QUIZ_COOLDOWN;
           aq.earnedTimeBonus = addSec;
           aq.earnedBonusScore = bonusPts;
-          commitGroupTimeQuizBonus(addSec, bonusPts);
+          commitGroupTimeQuizBonus(addSec, bonusPts).catch(() => {});
           aq.feedbackMessage = aq.firstTryCorrect
             ? `첫 시도 정답! 모든 주문 ⏱️+${addSec}초 · +${bonusPts}점 · 스피드 업!`
             : `정답이에요! 모든 주문 ⏱️+${addSec}초 · +${bonusPts}점!`;
@@ -3246,7 +3303,7 @@ export function createCloudStore(options = {}) {
               state.activeQuiz.spawnedOrderName = order.name;
               notify();
             }
-          });
+          }).catch(() => {});
           aq.feedbackMessage = aq.firstTryCorrect
             ? `첫 시도 정답! +${QUIZ_BONUS_SCORE}점 · 스피드 업 ${QUIZ_SPEED_BUFF_DURATION}초!`
             : '정답이에요!';
@@ -3258,7 +3315,7 @@ export function createCloudStore(options = {}) {
                 : '다른 모둠원이 이미 해당 주문을 서빙했어요.';
               notify();
             }
-          });
+          }).catch(() => {});
           aq.feedbackMessage = aq.firstTryCorrect
             ? `첫 시도 정답! 보너스 +${QUIZ_BONUS_SCORE}점 & 스피드 업!`
             : '정답이에요! 서빙이 완료되었습니다.';
@@ -3278,7 +3335,20 @@ export function createCloudStore(options = {}) {
 
       case 'UPDATE_SETTINGS': {
         const next = sanitizeSettings({ ...state.settings, ...payload });
-        state.settings = next;
+        settings = next;
+        state.settings = { ...next };
+        const stored = sanitizeSettings(safeReadStorage(SETTINGS_KEY, {}));
+        const mergedDevicePrefs = sanitizeSettings({
+          ...stored,
+          soundEnabled: next.soundEnabled,
+          bgmEnabled: next.bgmEnabled,
+          bgmVolume: next.bgmVolume,
+          showLabels: next.showLabels,
+          touchMode: next.touchMode,
+          renderMode: next.renderMode,
+          renderQuality: next.renderQuality,
+        });
+        safeWriteStorage(SETTINGS_KEY, mergedDevicePrefs);
         notify();
         break;
       }
@@ -3349,6 +3419,16 @@ export function createCloudStore(options = {}) {
         if (now >= endAt && state.phase === 'playing') {
           state.phase = 'gameover';
           state.activeQuiz = null;
+          const me = state.players[localUid];
+          if (me) {
+            me.moveX = 0;
+            me.moveY = 0;
+            me.moving = false;
+            me.holdingInteract = false;
+            me.dashTimer = 0;
+            me.workingStationKey = null;
+          }
+          flushMemberStats().catch(() => {});
           lastGameOverEmitted = true;
           emit({ type: 'gameover', score: state.score });
           notify();
@@ -3378,8 +3458,7 @@ export function createCloudStore(options = {}) {
         me.walkPhase += dt * 22;
         const sx = me.dashDirX * PLAYER_SPEED * DASH_SPEED_MULTIPLIER * dt;
         const sy = me.dashDirY * PLAYER_SPEED * DASH_SPEED_MULTIPLIER * dt;
-        if (!collidesWithWorld(state, me.x + sx, me.y)) me.x += sx;
-        if (!collidesWithWorld(state, me.x, me.y + sy)) me.y += sy;
+        moveWithCollision(state, me, sx, sy);
       } else {
         const speedMult = me.speedBuffTimer > 0 ? QUIZ_SPEED_BUFF_MULTIPLIER : 1.0;
         const mag = Math.hypot(me.moveX, me.moveY);
@@ -3393,8 +3472,7 @@ export function createCloudStore(options = {}) {
           me.walkPhase += dt * (8 + 5 * scale);
           const sx = nx * PLAYER_SPEED * speedMult * scale * dt;
           const sy = ny * PLAYER_SPEED * speedMult * scale * dt;
-          if (!collidesWithWorld(state, me.x + sx, me.y)) me.x += sx;
-          if (!collidesWithWorld(state, me.x, me.y + sy)) me.y += sy;
+          moveWithCollision(state, me, sx, sy);
         } else {
           me.moving = false;
         }
@@ -3415,7 +3493,7 @@ export function createCloudStore(options = {}) {
           facingY: Number(me.facingY.toFixed(2)),
           moving: me.moving,
           updatedAt: now,
-        });
+        }).catch(() => {});
       }
 
       // Throttled hold-to-work pulse (~180ms)
@@ -3424,7 +3502,7 @@ export function createCloudStore(options = {}) {
         if (holdSyncAccum >= 0.18) {
           const pulseDt = holdSyncAccum;
           holdSyncAccum = 0;
-          handleHoldWorkPulse(pulseDt);
+          handleHoldWorkPulse(pulseDt).catch(() => {});
         }
       } else {
         holdSyncAccum = 0;
@@ -3445,14 +3523,14 @@ export function createCloudStore(options = {}) {
     statsFlushTimer += dt;
     if (statsFlushTimer >= 1.2) {
       statsFlushTimer = 0;
-      flushMemberStats();
+      flushMemberStats().catch(() => {});
     }
 
     // Elected group leader maintenance (stove, dirty plates, order timers)
     leaderTickAccum += dt;
     if (leaderTickAccum >= 0.42) {
       leaderTickAccum = 0;
-      runLeaderMaintenance();
+      runLeaderMaintenance().catch(() => {});
     }
 
     if (state.toast) {
@@ -3589,6 +3667,19 @@ export function createCloudStore(options = {}) {
       return { ok: false, error: '이미 종료된 학급방입니다.' };
     }
     if (room.meta.status === 'playing') {
+      const existing = room.members?.[localUid];
+      if (existing && existing.role === 'student' && existing.groupId && room.groups?.[existing.groupId]) {
+        return {
+          ok: true,
+          rejoin: true,
+          rejoinGroupId: existing.groupId,
+          rejoinName: existing.name || '',
+          roomCode: code,
+          meta: room.meta,
+          groups: room.groups || {},
+          members: room.members || {},
+        };
+      }
       return { ok: false, error: '이미 게임이 시작된 방입니다. 다음 라운드 대기실에서 입장해 주세요.' };
     }
     return { ok: true, roomCode: code, meta: room.meta, groups: room.groups || {}, members: room.members || {} };
@@ -3599,6 +3690,111 @@ export function createCloudStore(options = {}) {
     const cleanName = String(nickname || '').trim().slice(0, 12) || '학생 셰프';
     await connect();
     clearSubscriptions();
+
+    function attachStudentSubscriptions(targetCode, targetGroupId) {
+      function rebuildOtherGroupRosters(membersMap) {
+        const counts = {};
+        for (const gid of Object.keys(roomGroups)) {
+          if (gid !== targetGroupId) counts[gid] = {};
+        }
+        for (const [uid, m] of Object.entries(membersMap || {})) {
+          if (!m || m.role !== 'student' || !m.groupId || m.groupId === targetGroupId) continue;
+          if (!counts[m.groupId]) continue;
+          counts[m.groupId][uid] = {
+            id: uid,
+            name: m.name || '학생',
+            color: m.color || CHEF_COLORS[0],
+            online: m.online !== false,
+          };
+        }
+        for (const [gid, playersMap] of Object.entries(counts)) {
+          roomGroups[gid] = {
+            ...roomGroups[gid],
+            players: playersMap,
+          };
+        }
+      }
+
+      backend.setDisconnectOffline(`rooms/${targetCode}/members/${localUid}`);
+      backend.setDisconnectOffline(`rooms/${targetCode}/groups/${targetGroupId}/players/${localUid}`);
+
+      unsubs.push(
+        backend.subscribe(`rooms/${targetCode}/meta`, (meta) => {
+          if (!meta) return;
+          roomMeta = meta;
+          syncPhaseFromMeta();
+          notify();
+          notifyRoom();
+        }),
+        backend.subscribe(`rooms/${targetCode}/quizSet`, (qSet) => {
+          if (qSet) {
+            roomQuizSet = qSet;
+            syncRoomQuizInfo();
+            notify();
+          }
+        }),
+        backend.subscribe(`rooms/${targetCode}/members`, (members) => {
+          if (members) {
+            roomMembers = members;
+            rebuildOtherGroupRosters(members);
+          }
+          notifyRoom();
+        }),
+        backend.subscribe(`rooms/${targetCode}/groups/${targetGroupId}`, (grp) => {
+          if (!grp) return;
+          roomGroups[targetGroupId] = grp;
+          syncLocalWorldFromGroup(grp);
+          notify();
+          notifyRoom();
+        }),
+      );
+    }
+
+    // Mid-game student rejoin (strictly updates only own member & own group player nodes)
+    const preRoom = await backend.get(`rooms/${code}`);
+    if (preRoom?.meta?.status === 'playing') {
+      const prevMem = preRoom.members?.[localUid];
+      const targetGroupId = prevMem?.groupId;
+      if (prevMem && prevMem.role === 'student' && targetGroupId && preRoom.groups?.[targetGroupId]) {
+        const now = serverNow();
+        await backend.update(`rooms/${code}/members/${localUid}`, { online: true });
+        await backend.update(`rooms/${code}/groups/${targetGroupId}/players/${localUid}`, {
+          online: true,
+          updatedAt: now,
+        });
+        roomCode = code;
+        role = 'student';
+        myGroupId = targetGroupId;
+        myNickname = prevMem.name || cleanName;
+        roomMeta = preRoom.meta;
+        roomQuizSet = preRoom.quizSet || null;
+        syncRoomQuizInfo();
+        roomMembers = preRoom.members || {};
+        if (roomMembers[localUid]) roomMembers[localUid].online = true;
+
+        const nextGroups = {};
+        for (const [gid, gObj] of Object.entries(preRoom.groups || {})) {
+          if (gid === targetGroupId) {
+            nextGroups[gid] = gObj;
+            if (nextGroups[gid]?.players?.[localUid]) {
+              nextGroups[gid].players[localUid].online = true;
+            }
+          } else {
+            nextGroups[gid] = {
+              id: gObj?.id || gid,
+              name: gObj?.name || gid,
+              players: deepClone(gObj?.players || {}),
+            };
+          }
+        }
+        roomGroups = nextGroups;
+        syncLocalWorldFromGroup(roomGroups[targetGroupId]);
+        syncPhaseFromMeta();
+        attachStudentSubscriptions(code, targetGroupId);
+        return { ok: true, rejoined: true, roomCode: code, groupId: targetGroupId, room: getRoomSnapshot() };
+      }
+      return { ok: false, error: '이미 게임이 시작된 방입니다. 다음 라운드 대기실에서 입장해 주세요.' };
+    }
 
     let joinError = null;
     const res = await backend.runTransaction(`rooms/${code}`, (room) => {
@@ -3701,65 +3897,9 @@ export function createCloudStore(options = {}) {
     }
     roomGroups = nextGroups;
 
-    function rebuildOtherGroupRosters(membersMap) {
-      const counts = {};
-      for (const gid of Object.keys(roomGroups)) {
-        if (gid !== groupId) counts[gid] = {};
-      }
-      for (const [uid, m] of Object.entries(membersMap || {})) {
-        if (!m || m.role !== 'student' || !m.groupId || m.groupId === groupId) continue;
-        if (!counts[m.groupId]) continue;
-        counts[m.groupId][uid] = {
-          id: uid,
-          name: m.name || '학생',
-          color: m.color || CHEF_COLORS[0],
-          online: m.online !== false,
-        };
-      }
-      for (const [gid, playersMap] of Object.entries(counts)) {
-        roomGroups[gid] = {
-          ...roomGroups[gid],
-          players: playersMap,
-        };
-      }
-    }
-
-    backend.setDisconnectOffline(`rooms/${code}/members/${localUid}`);
-    backend.setDisconnectOffline(`rooms/${code}/groups/${groupId}/players/${localUid}`);
-
     syncLocalWorldFromGroup(res.value.groups[groupId]);
     syncPhaseFromMeta();
-
-    unsubs.push(
-      backend.subscribe(`rooms/${code}/meta`, (meta) => {
-        if (!meta) return;
-        roomMeta = meta;
-        syncPhaseFromMeta();
-        notify();
-        notifyRoom();
-      }),
-      backend.subscribe(`rooms/${code}/quizSet`, (qSet) => {
-        if (qSet) {
-          roomQuizSet = qSet;
-          syncRoomQuizInfo();
-          notify();
-        }
-      }),
-      backend.subscribe(`rooms/${code}/members`, (members) => {
-        if (members) {
-          roomMembers = members;
-          rebuildOtherGroupRosters(members);
-        }
-        notifyRoom();
-      }),
-      backend.subscribe(`rooms/${code}/groups/${groupId}`, (grp) => {
-        if (!grp) return;
-        roomGroups[groupId] = grp;
-        syncLocalWorldFromGroup(grp);
-        notify();
-        notifyRoom();
-      }),
-    );
+    attachStudentSubscriptions(code, groupId);
 
     return { ok: true, roomCode: code, groupId, room: getRoomSnapshot() };
   }
@@ -3819,7 +3959,40 @@ export function createCloudStore(options = {}) {
 
   async function leaveRoom() {
     if (roomCode && localUid) {
-      await flushMemberStats();
+      await flushMemberStats().catch(() => {});
+      if (myGroupId && role === 'student') {
+        try {
+          await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+            if (!raw) return undefined;
+            const group = normalizeGroupForTx(raw);
+            const pl = group.players[localUid];
+            if (!pl?.heldItem || pl.heldItem.kind !== 'plate') return undefined;
+            const plate = pl.heldItem;
+            pl.heldItem = null;
+            if (plate.dirty) {
+              const retSt = Object.values(group.stations).find((s) => s.type === 'return');
+              if (retSt) retSt.dirtyCount += 1;
+              else {
+                const sinkSt = Object.values(group.stations).find((s) => s.type === 'sink');
+                if (sinkSt) sinkSt.dirtyCount += 1;
+              }
+            } else if (!plate.contents || plate.contents.length === 0) {
+              const plateSt = Object.values(group.stations).find((s) => s.type === 'plates');
+              if (plateSt) plateSt.plateCount += 1;
+            } else {
+              const emptyCounter = Object.values(group.stations).find((s) => s.type === 'counter' && !s.item);
+              if (emptyCounter) emptyCounter.item = plate;
+              else {
+                const plateSt = Object.values(group.stations).find((s) => s.type === 'plates');
+                if (plateSt) plateSt.plateCount += 1;
+              }
+            }
+            return group;
+          });
+        } catch {
+          // Ignore offline plate-return errors
+        }
+      }
       try {
         await backend.update(`rooms/${roomCode}/members/${localUid}`, { online: false });
         if (myGroupId) {

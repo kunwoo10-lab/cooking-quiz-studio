@@ -1,5 +1,27 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.3.1 업데이트 — 초등 교실 수업 기준 전수 QA 및 버그 수정 (`main`)
+
+- **치명(Critical) 버그 수정**:
+  - `store.js`: `localStore`의 `UPDATE_SETTINGS`가 `bgmEnabled`, `bgmVolume`, `showLabels`를 복사하지 않고 버려 설정창의 BGM 끄기·볼륨 조절·이름표 토글이 저장/적용되지 않던 문제를 수정. `cloudStore`에서도 해당 기기 설정을 기존 `localStorage`와 병합 저장하도록 보완.
+  - `store.js`: 대시(`DASH`)의 고속 이동(`dt = 0.05`에서 `~0.63타일/프레임`)이 1타일 카운터나 벽을 관통할 위험이 있던 충돌 검사를 `moveWithCollision`(0.14타일 서브스텝)으로 교체해 `localStore`·`cloudStore` 양쪽에서 터널링을 차단.
+  - `FIREBASE_SETUP.md`: `rankings/$entryId/.validate` 보안 규칙에 `dishes`, `quizCorrect`, `quizTotal >= quizCorrect`, `unitLabel(1~40자)`, `createdAt > 0`, `score <= 1000000` 검증을 추가해 `ranking.js`와 100% 정합성 확보.
+- **보통(Medium) 버그 수정**:
+  - `audio.js`: `el.play()` 비동기 해결 시점에 이미 음소거/탭 숨김/재시작된 경우 BGM이 늦게 재생되거나 절차적 BGM과 겹치던 레이스를 `playGen` 세대 토큰 + `shouldBgmPlay()`로 차단, 첫 제스처 전 `playSfx` 차단(`unlocked` 게이트).
+  - `store.js` & `classroom.js`: `finishGame()` 중복 진입 가드, `PAUSE_GAME` 및 퀴즈 오픈 시 `dashTimer`·`moveX/Y`·`holdingInteract` 초기화, 비플레이/일시정지/퀴즈 중 이동·홀드 입력 차단, 솔로 시간 연장 퀴즈의 `earnedBonusScore = 0` 정리, `cloudStore`의 비동기 호출 `.catch(() => {})` 및 종료 시 통계 즉시 플러시·이동 정지, 학생 중도 이탈 시 들고 있던 접시 보존(`leaveRoom` 트랜잭션) 및 진행 중(`status === 'playing'`) 기존 학생 재접속 지원(`lookupRoom`/`joinRoom`, 보안 규칙 준수), `buildInitialGroupState` 시작 손님 중복 방지, `normalizeGroupForTx` 주문 재료 배열 정규화, 2라운드 시작 시 대시/스피드 버프 초기화, `classroom.js`의 `await initQuizUnits()` 및 생성/입장/시작/종료/재시작 더블탭 가드.
+  - `game.js`: 멀티터치 중 `주문 받기`/`시간 연장 퀴즈` 버튼이 쿨타임·만석으로 거절될 때 활성 조이스틱이 끊기던 조기 `resetAllInputs()` 제거(`syncQuizOverlay`·페이즈 전환 시에만 초기화), 전역 `window` `pointerup`/`pointercancel` 안전망 및 안전한 `setPointerCapture`/`releasePointerCapture`, S펜 탭 허용 조건 완화(`button < 0 && buttons === 0`), 모든 모달(`settingsOpen`/`exitOpen` 포함) 오픈 중 키보드·터치 입력 차단.
+- **경미(Minor) 버그 수정**:
+  - `render3d.js`: `resize()`에서 `camera.updateProjectionMatrix()` 직후 `camera.updateMatrixWorld(true)`를 호출해 리사이즈·회전 시 3D 이름표 투영 어긋남을 방지하고, `destroy()`에서 `customerShirtCache`/`chefRigs`/풀 배열을 완전히 정리.
+  - `game.js`: `window.visualViewport` 리사이즈 리스너 추가.
+  - `ranking.js`: 개별 삭제·전체 초기화 클릭 핸들러에 `isAdminUnlocked()` 방어 체크 추가.
+- **검증 결과**:
+  - `node --check`(JS 모듈 12개) + `version.json`/`data/quizzes/*.json`/`FIREBASE_SETUP.md` JSON 규칙 파싱 통과.
+  - 회귀: `rank_test.mjs` **39/39**, `dom_test.mjs` 전 항목 통과(`ERRORS: none`), `v43_test.mjs` **35/35**.
+  - 전수 QA 단위 테스트(`qa_v431_test.mjs`): **45/45 통과** (대시 서브스텝 충돌·쿨타임 연타, 퀴즈 입력 차단, 만료 시 타이머 `0` 클램프·단일 `gameover`, 접시 보존, 설정 저장, BGM/볼륨 0/마스터 음소거, 1~3단원 격리, Firebase 규칙 전 항목 대조, 중도 이탈 접시 반납·진행 중 재접속·2라운드 초기화).
+  - 헤드리스 Chrome 태블릿 시나리오(`1000×600`, `has_touch=True`, `verify_qa_v431.py`): **20/20 통과** (`PAGE_ERRORS: 0`, `CONSOLE_ERRORS: 0`, `NotAllowedError: 0`, 멀티터치 격리, S펜 탭/해제, 퀴즈 조이스틱 초기화/재연결, BGM/볼륨 0/이름표 토글, `3D→2D→3D` 및 `800×600 ↔ 1000×600` 리사이즈 시 16개 라벨 좌표 일치·DOM 누수 0건).
+
+---
+
 ## v4.3.0 업데이트 — BGM(`bgm-8bit-original.mp3`)·행동 효과음·이름표·손님 보챔·시간 보너스/패널티·대시·시간 연장 퀴즈·점진적 난이도 (`main`)
 
 - **추가/변경 파일**:

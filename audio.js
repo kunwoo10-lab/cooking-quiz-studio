@@ -32,6 +32,7 @@ export function createAudioEngine() {
   let fileBgmFailed = false;
   let playPending = false;
   let playBlockedUntilGesture = false;
+  let playGen = 0;
 
   let procTimer = null;
   let procStep = 0;
@@ -49,6 +50,11 @@ export function createAudioEngine() {
     volume: 0.45,
     sfxEnabled: true,
   };
+
+  function shouldBgmPlay() {
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    return Boolean(unlocked && state.enabled && !state.paused && !hidden && state.volume > 0.005);
+  }
 
   function ensureContext() {
     if (typeof window === 'undefined') return null;
@@ -129,6 +135,7 @@ export function createAudioEngine() {
   }
 
   function stopFileBgm() {
+    playGen += 1;
     playPending = false;
     if (audioEl) {
       try { audioEl.pause(); } catch {}
@@ -142,6 +149,7 @@ export function createAudioEngine() {
       audioEl.loop = true;
       audioEl.preload = 'auto';
       audioEl.addEventListener('error', () => {
+        playGen += 1;
         playPending = false;
         fileBgmFailed = true;
         stopFileBgm();
@@ -149,6 +157,7 @@ export function createAudioEngine() {
       });
     }
     if (audioEl.dataset.src !== url) {
+      playGen += 1;
       fileBgmFailed = false;
       playPending = false;
       audioEl.src = url;
@@ -164,9 +173,7 @@ export function createAudioEngine() {
   }
 
   function tickProceduralBgm() {
-    if (!unlocked || !ctx || ctx.state !== 'running') return;
-    if (!state.enabled || state.paused) return;
-    if (typeof document !== 'undefined' && document.hidden) return;
+    if (!shouldBgmPlay() || !ctx || ctx.state !== 'running') return;
     const vol = getEffectiveVolume();
     if (vol <= 0.005) return;
 
@@ -194,9 +201,7 @@ export function createAudioEngine() {
   }
 
   function updateBgmPlayback() {
-    const hidden = typeof document !== 'undefined' && document.hidden;
-    const shouldPlay = Boolean(unlocked && state.enabled && !state.paused && !hidden && state.volume > 0.005);
-    if (!shouldPlay) {
+    if (!shouldBgmPlay()) {
       stopFileBgm();
       stopProceduralBgm();
       return;
@@ -218,18 +223,25 @@ export function createAudioEngine() {
             return;
           }
           playPending = true;
+          const gen = ++playGen;
           const p = el.play();
           if (p && typeof p.then === 'function') {
             p.then(() => {
               playPending = false;
               playBlockedUntilGesture = false;
+              stopProceduralBgm();
+              if (gen !== playGen || !shouldBgmPlay()) {
+                try { el.pause(); } catch {}
+              }
             }).catch((err) => {
               playPending = false;
+              if (gen !== playGen) return;
+              if (err && err.name === 'AbortError') return;
               if (err && err.name === 'NotAllowedError') {
                 playBlockedUntilGesture = true;
               }
-              // If browser still blocks autoplay until another gesture, fall back softly without console noise
-              if (ctx && ctx.state === 'running' && state.enabled && !state.paused) {
+              // Fall back softly without console noise only while BGM should still be playing
+              if (shouldBgmPlay() && el.paused && ctx && ctx.state === 'running') {
                 const interval = state.rush ? 155 : 195;
                 if (procTimer === null || lastProcInterval !== interval) {
                   stopProceduralBgm();
@@ -262,7 +274,7 @@ export function createAudioEngine() {
     if (state.sfxEnabled || state.enabled) {
       ensureContext();
     }
-    if (first || (state.enabled && (!audioEl || audioEl.paused))) {
+    if (first || (shouldBgmPlay() && (!audioEl || audioEl.paused))) {
       updateBgmPlayback();
     }
   }
@@ -304,6 +316,8 @@ export function createAudioEngine() {
     customBgmUrl = '';
     customBgmName = '';
     fileBgmFailed = false;
+    playGen += 1;
+    playPending = false;
     if (audioEl) {
       audioEl.dataset.src = '';
       try { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } catch {}
@@ -312,7 +326,7 @@ export function createAudioEngine() {
   }
 
   function playSfx(eventType, detail = {}) {
-    if (!state.sfxEnabled) return;
+    if (!state.sfxEnabled || !unlocked) return;
     switch (eventType) {
       case 'pickup':
         playTone(430, 0.055, 'sine', 0.055, 620);

@@ -596,7 +596,7 @@ export function createRankingModalController({
         delBtn.textContent = '삭제';
         delBtn.setAttribute('aria-label', `${entry.teamName} 기록 삭제`);
         delBtn.addEventListener('click', async () => {
-          if (actionBusy) return;
+          if (actionBusy || !isAdminUnlocked || !isAdminUnlocked()) return;
           if (typeof window !== 'undefined' && !window.confirm(`'${entry.teamName}' (${entry.score.toLocaleString()}점) 기록을 삭제할까요?`)) {
             return;
           }
@@ -696,7 +696,7 @@ export function createRankingModalController({
 
   if (btnClearAll) {
     btnClearAll.addEventListener('click', async () => {
-      if (actionBusy) return;
+      if (actionBusy || !isAdminUnlocked || !isAdminUnlocked()) return;
       if (typeof window !== 'undefined' && !window.confirm('모든 팀 랭킹 기록을 초기화할까요? 이 작업은 되돌릴 수 없습니다.')) {
         return;
       }
