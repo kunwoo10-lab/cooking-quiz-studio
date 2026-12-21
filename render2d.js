@@ -78,12 +78,24 @@ export function createRenderer2D(canvas) {
     popups.push({ x, y, text, color, life: maxLife, maxLife, comic: Boolean(comic) });
   }
 
+  let lastRenderPhase = '';
+  function clearTransientEffects() {
+    particles.length = 0;
+    popups.length = 0;
+    shockwaves.length = 0;
+    visualThrows.length = 0;
+  }
+
   function pushEffect(evt) {
     if (!evt) return;
     const wx = typeof evt.x === 'number' ? evt.x : WORLD_WIDTH / 2;
     const wy = typeof evt.y === 'number' ? evt.y : WORLD_HEIGHT / 2;
 
     switch (evt.type) {
+      case 'start': {
+        clearTransientEffects();
+        break;
+      }
       case 'chop': {
         const col = INGREDIENTS[evt.itemId]?.color || '#E8D5B7';
         for (let i = 0; i < 4; i += 1) {
@@ -1528,6 +1540,12 @@ export function createRenderer2D(canvas) {
   }
 
   function render(state, dt = 0.016) {
+    if (state.phase !== lastRenderPhase) {
+      if (state.phase === 'title' || (lastRenderPhase !== 'playing' && state.phase === 'playing')) {
+        clearTransientEffects();
+      }
+      lastRenderPhase = state.phase;
+    }
     animTime += dt;
     updateEffects(state, dt);
 

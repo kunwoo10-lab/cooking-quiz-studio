@@ -160,6 +160,11 @@ function makeEmptyActionStats() {
   };
 }
 
+function toNonNegInt(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+}
+
 export const MVP_TITLE_SPECS = [
   {
     key: 'chop',
@@ -167,7 +172,7 @@ export const MVP_TITLE_SPECS = [
     title: '칼질 장인',
     fullTitle: '🔪 칼질 장인',
     soloAllowed: true,
-    getValue: (s) => Number(s?.chopped) || 0,
+    getValue: (s) => toNonNegInt(s?.chopped),
     formatDetail: (_s, v) => `손질 ${v}회`,
   },
   {
@@ -176,7 +181,7 @@ export const MVP_TITLE_SPECS = [
     title: '사회 박사',
     fullTitle: '🧠 사회 박사',
     soloAllowed: true,
-    getValue: (s) => Number(s?.quizCorrect) || 0,
+    getValue: (s) => toNonNegInt(s?.quizCorrect),
     formatDetail: (_s, v) => `퀴즈 정답 ${v}회`,
   },
   {
@@ -185,7 +190,7 @@ export const MVP_TITLE_SPECS = [
     title: '설거지 요정',
     fullTitle: '🫧 설거지 요정',
     soloAllowed: true,
-    getValue: (s) => Number(s?.washed) || 0,
+    getValue: (s) => toNonNegInt(s?.washed),
     formatDetail: (_s, v) => `설거지 ${v}회`,
   },
   {
@@ -194,8 +199,8 @@ export const MVP_TITLE_SPECS = [
     title: '번개 셰프',
     fullTitle: '🏃‍♂️ 번개 셰프',
     soloAllowed: true,
-    getValue: (s) => (Number(s?.dashed) || 0) + (Number(s?.served) || 0),
-    formatDetail: (s, v, tied) => (tied ? `대시·서빙 ${v}회` : `대시 ${Number(s?.dashed) || 0} · 서빙 ${Number(s?.served) || 0}`),
+    getValue: (s) => toNonNegInt(s?.dashed) + toNonNegInt(s?.served),
+    formatDetail: (s, v, tied) => (tied ? `대시·서빙 ${v}회` : `대시 ${toNonNegInt(s?.dashed)} · 서빙 ${toNonNegInt(s?.served)}`),
   },
   {
     key: 'bonk',
@@ -203,7 +208,7 @@ export const MVP_TITLE_SPECS = [
     title: '오늘의 꽈당왕',
     fullTitle: '💥 오늘의 꽈당왕',
     soloAllowed: false,
-    getValue: (s) => Number(s?.bonked) || 0,
+    getValue: (s) => toNonNegInt(s?.bonked),
     formatDetail: (_s, v) => `충돌 ${v}회`,
   },
 ];
@@ -211,12 +216,12 @@ export const MVP_TITLE_SPECS = [
 function normalizeActionStatsInput(raw) {
   const s = raw || {};
   return {
-    chopped: Math.max(0, Math.floor(Number(s.chopped) || 0)),
-    washed: Math.max(0, Math.floor(Number(s.washed) || 0)),
-    served: Math.max(0, Math.floor(Number(s.served) || 0)),
-    dashed: Math.max(0, Math.floor(Number(s.dashed) || 0)),
-    quizCorrect: Math.max(0, Math.floor(Number(s.quizCorrect) || 0)),
-    bonked: Math.max(0, Math.floor(Number(s.bonked) || 0)),
+    chopped: toNonNegInt(s.chopped),
+    washed: toNonNegInt(s.washed),
+    served: toNonNegInt(s.served),
+    dashed: toNonNegInt(s.dashed),
+    quizCorrect: toNonNegInt(s.quizCorrect),
+    bonked: toNonNegInt(s.bonked),
   };
 }
 
@@ -309,7 +314,7 @@ export function buildClassroomMvpEntries(roomSnapshot, { groupId = null, localUi
     const st = m.stats || {};
     const stats = normalizeActionStatsInput({
       ...st,
-      bonked: Math.max(Number(st.bonked) || 0, Number(grpPlayer?.bonkCount) || 0),
+      bonked: Math.max(toNonNegInt(st.bonked), toNonNegInt(grpPlayer?.bonkCount)),
     });
     entryByUid.set(uid, {
       id: uid,
@@ -736,33 +741,7 @@ export function resolveThrowTrajectory(world, actorId, player, now = 0) {
     const px = player.x + dx * d;
     const py = player.y + dy * d;
 
-    // 1. Check empty-handed online teammate catch along flight path
-    if (world.players && typeof world.players === 'object') {
-      for (const [otherId, other] of Object.entries(world.players)) {
-        if (!other || otherId === actorId || other.online === false) continue;
-        if (other.heldItem) continue;
-        if ((other.stunTimer || 0) > 0 || (other.stunUntil || 0) > now) continue;
-        if (Math.hypot(other.x - px, other.y - py) <= THROW_CATCH_RADIUS) {
-          const dist = Math.hypot(other.x - fromX, other.y - fromY);
-          return {
-            landingType: 'catch',
-            targetPlayerId: otherId,
-            targetStationKey: null,
-            fromX,
-            fromY,
-            toX: other.x,
-            toY: other.y,
-            safeX: lastSafeX,
-            safeY: lastSafeY,
-            distance: dist,
-            duration: clamp(0.18 + dist * 0.065, THROW_DURATION_MIN, THROW_DURATION_MAX),
-            arcHeight: clamp(0.65 + dist * 0.16, 0.72, 1.15),
-          };
-        }
-      }
-    }
-
-    // 2. Check solid tile (counter / chopping board landing vs wall/obstacle safe drop)
+    // 1. Check solid tile FIRST so throws cannot phase through wall/counter corners to catch teammates behind them
     const col = Math.floor(px);
     const row = Math.floor(py);
     if (isSolidTile(world, col, row)) {
@@ -802,6 +781,32 @@ export function resolveThrowTrajectory(world, actorId, player, now = 0) {
         duration: clamp(0.18 + dist * 0.065, THROW_DURATION_MIN, THROW_DURATION_MAX),
         arcHeight: clamp(0.55 + dist * 0.16, 0.62, 1.05),
       };
+    }
+
+    // 2. Check empty-handed online teammate catch along open flight path
+    if (world.players && typeof world.players === 'object') {
+      for (const [otherId, other] of Object.entries(world.players)) {
+        if (!other || otherId === actorId || other.online === false) continue;
+        if (other.heldItem) continue;
+        if ((other.stunTimer || 0) > 0 || (other.stunUntil || 0) > now) continue;
+        if (Math.hypot(other.x - px, other.y - py) <= THROW_CATCH_RADIUS) {
+          const dist = Math.hypot(other.x - fromX, other.y - fromY);
+          return {
+            landingType: 'catch',
+            targetPlayerId: otherId,
+            targetStationKey: null,
+            fromX,
+            fromY,
+            toX: other.x,
+            toY: other.y,
+            safeX: lastSafeX,
+            safeY: lastSafeY,
+            distance: dist,
+            duration: clamp(0.18 + dist * 0.065, THROW_DURATION_MIN, THROW_DURATION_MAX),
+            arcHeight: clamp(0.65 + dist * 0.16, 0.72, 1.15),
+          };
+        }
+      }
     }
 
     if (!collidesWithWorld(world, px, py, 0.22)) {
@@ -1066,6 +1071,8 @@ export function createLocalStore(options = {}) {
       station.burntTimer = 0;
       station.burnProgress = 0;
       station.cookProgress = 0;
+      station.cookTime = 0;
+      station.burnTime = 0;
       station.item = null;
       player.workingStationKey = null;
       showToast('🔥 불 껐다! 화덕을 다시 사용할 수 있어요!', 'success', 2.4);
@@ -1620,6 +1627,7 @@ export function createLocalStore(options = {}) {
       }
 
       case 'RETURN_TO_TITLE': {
+        rushAnnounced = false;
         state = createFreshWorld(settings, highScore, activeUnitIds);
         notify();
         break;
@@ -1706,6 +1714,7 @@ export function createLocalStore(options = {}) {
       case 'THROW_ITEM': {
         const player = state.players[actorId];
         if (!player || state.phase !== 'playing' || state.paused || state.activeQuiz) break;
+        if ((player.stunTimer || 0) > 0) break;
         if (!player.heldItem) break;
         if (!canThrowItem(player.heldItem)) {
           showToast('생재료나 손질된 재료만 던질 수 있어요!', 'warn', 1.8);
@@ -2210,7 +2219,7 @@ export function createLocalStore(options = {}) {
         state.thrownItems.splice(i, 1);
         const catchPl = th.targetPlayerId ? state.players[th.targetPlayerId] : null;
         const dstSt = th.targetStationKey ? state.stations[th.targetStationKey] : null;
-        if (th.landingType === 'catch' && catchPl && !catchPl.heldItem) {
+        if (th.landingType === 'catch' && catchPl && catchPl.online !== false && (catchPl.stunTimer || 0) <= 0 && !catchPl.heldItem) {
           catchPl.heldItem = th.item;
           emit({
             type: 'catch',
@@ -2851,6 +2860,7 @@ export function createCloudStore(options = {}) {
   let holdSyncAccum = 0;
   let leaderTickAccum = 0;
   let dashCollisionInFlight = false;
+  let throwInFlight = false;
   let pendingStatsPatch = { interactions: 0, served: 0, washed: 0, chopped: 0, dashed: 0, bonked: 0 };
   let localRoundStats = makeEmptyActionStats();
   let lastSyncedBonkCount = 0;
@@ -3212,6 +3222,10 @@ export function createCloudStore(options = {}) {
       if (state.phase !== 'gameover') {
         clearCatchTimers();
         dashCollisionInFlight = false;
+        throwInFlight = false;
+        state.isRushTime = false;
+        state.isFever = false;
+        state.rushBannerTimer = 0;
         state.phase = 'gameover';
         state.activeQuiz = null;
         const me = state.players[localUid];
@@ -3236,12 +3250,17 @@ export function createCloudStore(options = {}) {
     } else if (roomMeta.status === 'lobby') {
       clearCatchTimers();
       dashCollisionInFlight = false;
+      throwInFlight = false;
       activeRoundStartAt = 0;
       lastSyncedBonkCount = 0;
       localRoundStats = makeEmptyActionStats();
       state.localPlayerStats = makeEmptyActionStats();
       state.combo = 0;
       state.isFever = false;
+      state.isRushTime = false;
+      state.rushBannerTimer = 0;
+      state.floorItems = [];
+      state.thrownItems = [];
       state.phase = 'title';
       state.activeQuiz = null;
     }
@@ -4146,6 +4165,8 @@ export function createCloudStore(options = {}) {
           gSt.burntTimer = 0;
           gSt.burnProgress = 0;
           gSt.cookProgress = 0;
+          gSt.cookTime = 0;
+          gSt.burnTime = 0;
           gSt.item = null;
           group.lastEvent = {
             id: `${now}-ext-${gSt.key}`,
@@ -4218,6 +4239,7 @@ export function createCloudStore(options = {}) {
   }
 
   async function commitThrowItemCloud() {
+    if (throwInFlight) return;
     if (!roomCode || !myGroupId || state.phase !== 'playing' || state.paused || state.activeQuiz) return;
     const now = serverNow();
     if (now < (Number(roomMeta?.startAt) || 0)) return;
@@ -4230,69 +4252,88 @@ export function createCloudStore(options = {}) {
       return;
     }
 
-    const txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
-      if (!raw) return undefined;
-      const group = normalizeGroupForTx(raw);
-      const player = group.players[localUid];
-      if (!player || isStunned(player, now) || !canThrowItem(player.heldItem)) return undefined;
+    throwInFlight = true;
+    try {
+      const txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+        if (!raw) return undefined;
+        const group = normalizeGroupForTx(raw);
+        const player = group.players[localUid];
+        if (!player || isStunned(player, now) || !canThrowItem(player.heldItem)) return undefined;
 
-      // Sync latest local position & facing so the throw aims exactly where the chef looks
-      player.x = Number(me.x.toFixed(3));
-      player.y = Number(me.y.toFixed(3));
-      player.facingX = Number(me.facingX.toFixed(2));
-      player.facingY = Number(me.facingY.toFixed(2));
-      player.updatedAt = now;
+        // Sync latest local position & facing so the throw aims exactly where the chef looks
+        player.x = Number(me.x.toFixed(3));
+        player.y = Number(me.y.toFixed(3));
+        player.facingX = Number(me.facingX.toFixed(2));
+        player.facingY = Number(me.facingY.toFixed(2));
+        player.updatedAt = now;
 
-      const traj = resolveThrowTrajectory(
-        { width: parsedBase.width, height: parsedBase.height, grid: parsedBase.grid, stations: group.stations, players: group.players },
-        localUid,
-        player,
-        now,
-      );
-      const thrownItem = player.heldItem;
-      player.heldItem = null;
+        const traj = resolveThrowTrajectory(
+          { width: parsedBase.width, height: parsedBase.height, grid: parsedBase.grid, stations: group.stations, players: group.players },
+          localUid,
+          player,
+          now,
+        );
+        const thrownItem = player.heldItem;
+        player.heldItem = null;
 
-      if (traj.landingType === 'catch' && group.players[traj.targetPlayerId] && !group.players[traj.targetPlayerId].heldItem) {
-        group.players[traj.targetPlayerId].heldItem = thrownItem;
-      } else if (traj.landingType === 'station' && group.stations[traj.targetStationKey] && !group.stations[traj.targetStationKey].item) {
-        group.stations[traj.targetStationKey].item = thrownItem;
-        group.stations[traj.targetStationKey].progress = 0;
-      } else {
-        if (!Array.isArray(group.floorItems)) group.floorItems = [];
-        group.floorItems.push({
-          id: `fi-${now}-${Math.random().toString(36).slice(2, 6)}`,
-          x: Number(traj.toX.toFixed(3)),
-          y: Number(traj.toY.toFixed(3)),
-          item: thrownItem,
-          createdAt: now,
-        });
-        if (group.floorItems.length > MAX_FLOOR_ITEMS) {
-          group.floorItems.splice(0, group.floorItems.length - MAX_FLOOR_ITEMS);
+        let actualLandingType = 'floor';
+        let actualToX = Number((typeof traj.safeX === 'number' ? traj.safeX : traj.toX).toFixed(3));
+        let actualToY = Number((typeof traj.safeY === 'number' ? traj.safeY : traj.toY).toFixed(3));
+        let actualTargetPlayerId = null;
+        let actualTargetStationKey = null;
+
+        if (traj.landingType === 'catch' && group.players[traj.targetPlayerId] && !group.players[traj.targetPlayerId].heldItem) {
+          group.players[traj.targetPlayerId].heldItem = thrownItem;
+          actualLandingType = 'catch';
+          actualToX = Number(traj.toX.toFixed(3));
+          actualToY = Number(traj.toY.toFixed(3));
+          actualTargetPlayerId = traj.targetPlayerId;
+        } else if (traj.landingType === 'station' && group.stations[traj.targetStationKey] && !group.stations[traj.targetStationKey].item) {
+          group.stations[traj.targetStationKey].item = thrownItem;
+          group.stations[traj.targetStationKey].progress = 0;
+          actualLandingType = 'station';
+          actualToX = Number(traj.toX.toFixed(3));
+          actualToY = Number(traj.toY.toFixed(3));
+          actualTargetStationKey = traj.targetStationKey;
+        } else {
+          if (!Array.isArray(group.floorItems)) group.floorItems = [];
+          group.floorItems.push({
+            id: `fi-${now}-${Math.random().toString(36).slice(2, 6)}`,
+            x: actualToX,
+            y: actualToY,
+            item: thrownItem,
+            createdAt: now,
+          });
+          if (group.floorItems.length > MAX_FLOOR_ITEMS) {
+            group.floorItems.splice(0, group.floorItems.length - MAX_FLOOR_ITEMS);
+          }
         }
+
+        group.lastEvent = {
+          id: `${now}-throw-${localUid.slice(0, 4)}-${Math.random().toString(36).slice(2, 5)}`,
+          at: now,
+          type: 'throw',
+          x: Number(traj.fromX.toFixed(2)),
+          y: Number(traj.fromY.toFixed(2)),
+          item: thrownItem,
+          fromX: Number(traj.fromX.toFixed(3)),
+          fromY: Number(traj.fromY.toFixed(3)),
+          toX: actualToX,
+          toY: actualToY,
+          duration: traj.duration,
+          arcHeight: traj.arcHeight,
+          landingType: actualLandingType,
+          targetPlayerId: actualTargetPlayerId,
+          targetStationKey: actualTargetStationKey,
+        };
+        return group;
+      });
+
+      if (txRes.committed) {
+        pendingStatsPatch.interactions += 1;
       }
-
-      group.lastEvent = {
-        id: `${now}-throw-${localUid.slice(0, 4)}-${Math.random().toString(36).slice(2, 5)}`,
-        at: now,
-        type: 'throw',
-        x: Number(traj.fromX.toFixed(2)),
-        y: Number(traj.fromY.toFixed(2)),
-        item: thrownItem,
-        fromX: Number(traj.fromX.toFixed(3)),
-        fromY: Number(traj.fromY.toFixed(3)),
-        toX: Number(traj.toX.toFixed(3)),
-        toY: Number(traj.toY.toFixed(3)),
-        duration: traj.duration,
-        arcHeight: traj.arcHeight,
-        landingType: traj.landingType,
-        targetPlayerId: traj.targetPlayerId || null,
-        targetStationKey: traj.targetStationKey || null,
-      };
-      return group;
-    });
-
-    if (txRes.committed) {
-      pendingStatsPatch.interactions += 1;
+    } finally {
+      throwInFlight = false;
     }
   }
 
@@ -4616,7 +4657,12 @@ export function createCloudStore(options = {}) {
           state.rushBannerTimer = Math.max(0, state.rushBannerTimer - dt);
         }
         if (now >= endAt && state.phase === 'playing') {
+          clearCatchTimers();
           dashCollisionInFlight = false;
+          throwInFlight = false;
+          state.isRushTime = false;
+          state.isFever = false;
+          state.rushBannerTimer = 0;
           state.phase = 'gameover';
           state.activeQuiz = null;
           const me = state.players[localUid];
@@ -5336,6 +5382,8 @@ export function createCloudStore(options = {}) {
     }
     clearCatchTimers();
     clearSubscriptions();
+    throwInFlight = false;
+    dashCollisionInFlight = false;
     roomCode = null;
     role = null;
     myGroupId = null;

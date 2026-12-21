@@ -203,8 +203,11 @@ export function createAudioEngine() {
     const melNote = chord[BGM_MELODY_STEPS[beat]];
 
     // Light marimba-like melody pluck
-    const pitchScale = state.rush && state.fever ? 1.08 : (state.rush ? 1.06 : (state.fever ? 1.04 : 1.0));
-    playTone(melNote * pitchScale, state.rush || state.fever ? 0.12 : 0.15, 'triangle', 0.042 * vol);
+    const playingNormal = Boolean(state.active && state.phase === 'playing' && !state.quizOpen);
+    const rushActive = playingNormal && Boolean(state.rush);
+    const feverActive = playingNormal && Boolean(state.fever);
+    const pitchScale = rushActive && feverActive ? 1.08 : (rushActive ? 1.06 : (feverActive ? 1.04 : 1.0));
+    playTone(melNote * pitchScale, rushActive || feverActive ? 0.12 : 0.15, 'triangle', 0.042 * vol);
 
     // Warm bass pulse on beats 0 & 4
     if (beat === 0 || beat === 4) {
@@ -215,11 +218,11 @@ export function createAudioEngine() {
       playNoise(0.032, 'highpass', 3200, null, 0.012 * vol, 0.9);
     }
     // Light bright sparkle during fever
-    if (state.fever && beat % 2 === 1) {
+    if (feverActive && beat % 2 === 1) {
       playTone(melNote * 2, 0.05, 'triangle', 0.012 * vol);
     }
     // Extra urgency tick during rush
-    if (state.rush && beat % 2 === 0) {
+    if (rushActive && beat % 2 === 0) {
       playTone(melNote * 2, 0.06, 'sine', 0.014 * vol);
     }
     procStep = (procStep + 1) % 32;

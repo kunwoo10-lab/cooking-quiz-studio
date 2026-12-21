@@ -1,5 +1,25 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.6.1 업데이트 — 초등 교실 투입 전 최종 QA 버그 수정 (패치 A·B 통합 안정화) (`main`)
+
+- **치명(Critical) 버그 수정 (`store.js`)**:
+  - `resolveThrowTrajectory`: 비행 경로 판정 시 빈손 동료 캐치 검사보다 고체 타일(`isSolidTile`) 검사를 먼저 수행하도록 수정해, 카운터·벽 모서리 뒤에 서 있는 동료에게 재료가 벽을 뚫고 캐치되는 현상을 원천 차단.
+  - `commitThrowItemCloud`: `throwInFlight` 중복 전송 방지 가드를 추가해 연타·대시 충돌 시 이중 트랜잭션을 차단하고, 캐치·안착 실패로 바닥(`floorItems`)에 떨어지는 폴백 상황에서 고체 스테이션 중심이 아닌 마지막 안전 바닥 좌표(`safeX`, `safeY`)와 실제 `landingType`/`toX`/`toY`를 `lastEvent`에 기록하도록 수정.
+- **보통(Medium) 버그 수정 (`store.js`, `audio.js`, `render3d.js`, `render2d.js`, `game.js`)**:
+  - `store.js`: `applyExtinguishWork` 및 `handleHoldWorkPulse` 진화 완료 시 `cookTime`/`burnTime` 초기화 추가; `localStore`의 `RETURN_TO_TITLE`에서 `rushAnnounced` 초기화, `THROW_ITEM` 기절 차단, 비행 중 수신자 기절/오프라인 전환 시 안전 바닥 착지 처리 추가; `cloudStore`의 `syncPhaseFromMeta`(`finished`/`lobby`)·라운드 만료(`tick`)·`leaveRoom`에서 `throwInFlight`/`dashCollisionInFlight`/`isRushTime`/`isFever`/`rushBannerTimer`/`floorItems`/`thrownItems` 및 `clearCatchTimers()` 완전 정리.
+  - `audio.js` / `game.js`: `syncAudioState`의 `rush` 플래그를 `phase === 'playing'`으로 제한하고, `tickProceduralBgm`의 피버·러시 음정 가속 및 추가 효과음을 `playing && !quizOpen`일 때만 동작하도록 수정해 퀴즈 덕킹·게임 종료·재시작 시 절차적 폴백 BGM도 평온한 기본 상태로 복귀.
+  - `render3d.js` / `render2d.js`: `clearTransientEffects()`를 추가해 `start` 이벤트 및 타이틀/플레이 재진입 전환 시 잔여 비행 아이템·거품 타이머·파티클·충격파·팝업을 완전히 초기화. (`render()` 내부 `new THREE.` / `document.createElement` 0건, `PointLight` 1개 유지 확인).
+  - `game.js`: 우하단 `btnUse`에 `usePointerId !== null` 가드를 추가해 멀티터치 중 두 번째 손가락이 홀드를 가로채거나 누수시키지 않도록 보강하고, 전 터치 버튼·조이스틱에 마우스 보조 버튼(`e.button !== 0`) 차단 및 던지기·대시·주문 버튼의 짧은 `.pressed` 시각 피드백(`flashPressed`)을 추가.
+- **경미(Minor) 버그 수정 (`store.js`, `classroom.js`)**:
+  - `toNonNegInt` / `safeInt` 헬퍼를 `MVP_TITLE_SPECS`, `normalizeActionStatsInput`, `buildClassroomMvpEntries`, `classroom.js` 학생 표·랭킹 집계에 일괄 적용해 `NaN`/`Infinity`/음수·비정상 값에 의한 오수여·표시 깨짐 방지.
+- **검증 결과**:
+  - `node --check`(전체 `.js` 모듈): `SYNTAX_OK`.
+  - 회귀 단위 테스트: `patch_a_test.mjs` **8/8 통과**, `patch_b_test.mjs` **7/7 통과**.
+  - 최종 QA 테스트(`qa_v461_test.mjs`): **4/4 통과** (던지기+대시+기절 보존·벽 모서리 차단·손 찬 친구 건너뛰기, 화재→진화→재시작 초기화 및 `render3d.js` 정적 60fps 감사, 피버+러시 BGM 배속 상한 및 절차적 폴백 복귀, `NaN`/`Infinity`/0회 MVP 방어 및 `FIREBASE_SETUP.md` 엄격 보안 규칙·재귀 `undefined` 필드 검사 0건 위반).
+  - 헤드리스 Chrome(`1000×600`, 터치 에뮬레이션, `verify_qa_v461_chrome.mjs`): **콘솔/페이지 에러 0건, HUD 겹침 0건**, S펜 호버 무시·실터치 반응, 조이스틱+던지기/대시/사용 동시 멀티터치 및 보조 손가락 `pointerup` 방어, `🧯 소화기` 이름표, 3D↔2D 전환·타이틀 복귀·재시작 시 피버/콤보 배지 숨김 확인.
+
+---
+
 ## v4.6.0 업데이트 — 재료 던지기(패스) & 냄비 화재·소화기 미니 이벤트 (`main`)
 
 - **재료 던지기(패스) 기믹 (`kitchen.js`, `store.js`, `render3d.js`, `render2d.js`, `game.js`, `audio.js`, `index.html`, `style.css`)**:

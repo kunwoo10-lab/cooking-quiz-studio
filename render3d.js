@@ -1086,12 +1086,48 @@ export function createRenderer3D(canvas, options = {}) {
   }
 
   // === 9. Effect Events ===
+  let lastRenderPhase = '';
+  function clearTransientEffects() {
+    visualThrows.length = 0;
+    for (const rig of Object.values(stationRigs)) {
+      if (rig.type === 'stove') {
+        rig.foamDecayTimer = 0;
+        if (rig.foamGroup) rig.foamGroup.visible = false;
+      }
+    }
+    shockwaveState.active = false;
+    shockwaveState.life = 0;
+    shockwaveState.mesh.visible = false;
+    for (const p of particlePool) {
+      p.active = false;
+      p.life = 0;
+      p.mesh.visible = false;
+    }
+    for (const pop of popupPool) {
+      pop.active = false;
+      pop.life = 0;
+      pop.el.classList.add('hidden');
+    }
+    for (const entry of floorSlotPool) {
+      entry.slot.setItem(null);
+      entry.shadow.visible = false;
+    }
+    for (const entry of throwSlotPool) {
+      entry.slot.setItem(null);
+      entry.shadow.visible = false;
+    }
+  }
+
   function pushEffect(evt) {
     if (!evt) return;
     const wx = typeof evt.x === 'number' ? evt.x : WORLD_WIDTH / 2;
     const wz = typeof evt.y === 'number' ? evt.y : WORLD_HEIGHT / 2;
 
     switch (evt.type) {
+      case 'start': {
+        clearTransientEffects();
+        break;
+      }
       case 'chop': {
         const key = evt.itemId === 'lettuce' ? 'green' : evt.itemId === 'tomato' ? 'tomato' : 'berry';
         for (let i = 0; i < 4; i += 1) {
@@ -1255,6 +1291,12 @@ export function createRenderer3D(canvas, options = {}) {
 
   function render(state, dt = 0.016) {
     if (destroyed) return;
+    if (state.phase !== lastRenderPhase) {
+      if (state.phase === 'title' || (lastRenderPhase !== 'playing' && state.phase === 'playing')) {
+        clearTransientEffects();
+      }
+      lastRenderPhase = state.phase;
+    }
     animTime += dt;
     steamTimer -= dt;
 

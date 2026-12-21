@@ -357,7 +357,7 @@ function syncAudioState(state) {
     phase: state?.phase || 'title',
     paused: Boolean(state?.paused),
     quizOpen: Boolean(state?.activeQuiz),
-    rush: Boolean(state?.isRushTime),
+    rush: Boolean(state?.phase === 'playing' && state?.isRushTime),
     fever: Boolean(state?.phase === 'playing' && isFeverCombo(state?.combo)),
     combo: state?.phase === 'playing' ? (Number(state?.combo) || 0) : 0,
     soundEnabled: s.soundEnabled !== false,
@@ -1492,6 +1492,7 @@ function releaseJoystick() {
 
 joystickZone.addEventListener('pointerdown', (e) => {
   if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || isAnyModalOpen()) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   if (e.pointerType === 'pen' && e.button < 0 && e.buttons === 0) return;
   if (joystickPointerId !== null) return;
   e.preventDefault();
@@ -1555,8 +1556,14 @@ joystickZone.addEventListener('lostpointercapture', (e) => {
   if (e.pointerId === joystickPointerId) releaseJoystick();
 });
 
-// Right-bottom 3-button thumb arc (Order / Dash / Use)
+// Right-bottom 4-button 2x2 thumb cluster (Throw / Dash / Order / Use)
 let usePointerId = null;
+
+function flashPressed(btn) {
+  if (!btn) return;
+  btn.classList.add('pressed');
+  setTimeout(() => btn.classList.remove('pressed'), 110);
+}
 
 function releaseUseButton() {
   const pid = usePointerId;
@@ -1570,7 +1577,9 @@ function releaseUseButton() {
 
 btnUse.addEventListener('pointerdown', (e) => {
   if (store.getState().phase !== 'playing' || store.getState().paused || store.getState().activeQuiz || isAnyModalOpen()) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   if (e.pointerType === 'pen' && e.button < 0 && e.buttons === 0) return;
+  if (usePointerId !== null) return;
   e.preventDefault();
   ensureAudio();
   usePointerId = e.pointerId;
@@ -1596,23 +1605,29 @@ btnUse.addEventListener('lostpointercapture', (e) => {
 });
 
 btnThrow?.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   if (e.pointerType === 'pen' && e.button < 0 && e.buttons === 0) return;
   e.preventDefault();
   ensureAudio();
+  flashPressed(btnThrow);
   requestThrow();
 });
 
 btnDash?.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   if (e.pointerType === 'pen' && e.button < 0 && e.buttons === 0) return;
   e.preventDefault();
   ensureAudio();
+  flashPressed(btnDash);
   requestDash();
 });
 
 btnOrder.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   if (e.pointerType === 'pen' && e.button < 0 && e.buttons === 0) return;
   e.preventDefault();
   ensureAudio();
+  flashPressed(btnOrder);
   requestOrderQuiz();
 });
 

@@ -467,21 +467,28 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
         const asked = Number(st.quizAsked) || 0;
         const correct = Number(st.quizCorrect) || 0;
         const wrong = Number(st.quizWrong) || 0;
-        const total = asked + wrong;
-        const acc = total > 0 ? `${((correct / total) * 100).toFixed(1)}%` : '-';
-        const chopped = Number(st.chopped) || 0;
-        const served = Number(st.served) || 0;
-        const washed = Number(st.washed) || 0;
-        const dashed = Number(st.dashed) || 0;
-        const bonked = Math.max(Number(st.bonked) || 0, Number(grpPlayer?.bonkCount) || 0);
+        const safeInt = (v) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+        };
+        const askedCount = safeInt(asked);
+        const correctCount = safeInt(correct);
+        const wrongCount = safeInt(wrong);
+        const total = askedCount + wrongCount;
+        const acc = total > 0 ? `${((correctCount / total) * 100).toFixed(1)}%` : '-';
+        const chopped = safeInt(st.chopped);
+        const served = safeInt(st.served);
+        const washed = safeInt(st.washed);
+        const dashed = safeInt(st.dashed);
+        const bonked = Math.max(safeInt(st.bonked), safeInt(grpPlayer?.bonkCount));
         const contribText = `손질 ${chopped} · 서빙 ${served} · 설거지 ${washed} · 대시 ${dashed}${bonked > 0 ? ` · 꽈당 ${bonked}` : ''}`;
 
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td></td><td></td>
-          <td>${asked}회 (${correct}정답)</td>
+          <td>${askedCount}회 (${correctCount}정답)</td>
           <td>${acc}</td>
-          <td>${Number(st.interactions) || 0}회</td>
+          <td>${safeInt(st.interactions)}회</td>
           <td></td>
         `;
         tr.children[0].textContent = grpName;
@@ -544,12 +551,16 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   }
 
   function buildGroupRankEntries(snap) {
+    const safeInt = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+    };
     const roundKey = getRankRoundKey(snap);
     const { unitKey, unitLabel } = resolveRankingUnit(snap.meta?.activeUnitIds, snap.quizSet?.title || '');
     const membersList = Object.values(snap.members || {}).filter((m) => m && m.role === 'student');
     const groupList = Object.values(snap.groups || {})
       .filter(Boolean)
-      .sort((a, b) => (b.score || 0) - (a.score || 0));
+      .sort((a, b) => safeInt(b.score) - safeInt(a.score));
 
     return groupList.map((grp) => {
       const gm = membersList.filter((m) => m.groupId === grp.id);
@@ -557,9 +568,10 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       let quizTotal = 0;
       for (const m of gm) {
         const st = m.stats || {};
-        quizCorrect += Number(st.quizCorrect) || 0;
-        quizTotal += (Number(st.quizAsked) || 0) + (Number(st.quizWrong) || 0);
+        quizCorrect += safeInt(st.quizCorrect);
+        quizTotal += safeInt(st.quizAsked) + safeInt(st.quizWrong);
       }
+      quizTotal = Math.max(quizCorrect, quizTotal);
       const draftKey = `${roundKey}:${grp.id}`;
       const draft = monRankDrafts.get(draftKey) || {};
       const defaultTeam = String(grp.name || grp.id || '모둠').slice(0, 20);
@@ -569,8 +581,8 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
         group: grp,
         teamName: draft.teamName !== undefined ? draft.teamName : defaultTeam,
         members: draft.members !== undefined ? draft.members : defaultMembers,
-        score: Number(grp.score) || 0,
-        dishes: Number(grp.servedCount) || 0,
+        score: safeInt(grp.score),
+        dishes: safeInt(grp.servedCount),
         quizCorrect,
         quizTotal,
         unitKey,
