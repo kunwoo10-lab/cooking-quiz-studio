@@ -635,12 +635,14 @@
             <h2 id="classroom-title">모둠 협동 학급방</h2>
             <span id="firebase-status-chip" class="chip chip-warn">Firebase 확인 중</span>
           </div>
-          <div id="class-tabs-wrap" class="modal-tabs" role="tablist" aria-label="학급방 역할">
-            <button id="tab-class-teacher" type="button" class="tab-btn active" role="tab" aria-selected="true">교사 · 방 만들기</button>
-            <button id="tab-class-student" type="button" class="tab-btn" role="tab" aria-selected="false">학생 · 코드 입장</button>
-          </div>
           <button id="btn-class-close" type="button" class="secondary-btn compact-btn">닫기</button>
         </header>
+
+        <div id="class-tabs-wrap" class="modal-tabs class-role-tabs" role="tablist" aria-label="학급방 역할">
+          <button id="tab-class-teacher" type="button" class="tab-btn active" role="tab" aria-selected="true">교사 · 방 만들기</button>
+          <button id="tab-class-squad" type="button" class="tab-btn" role="tab" aria-selected="false">모둠방 만들기 (2~4명)</button>
+          <button id="tab-class-student" type="button" class="tab-btn" role="tab" aria-selected="false">학생 · 코드 입장</button>
+        </div>
 
         <div id="class-demo-notice" class="class-demo-notice hidden">
           <strong>안내:</strong> <code>firebase-config.js</code>가 비어 있어도 1인 모드·문제 스튜디오는 100% 정상 동작합니다.
@@ -711,6 +713,44 @@
           </div>
         </div>
 
+        <!-- Student Squad Room create form (2~4 players, host plays too) -->
+        <div id="class-panel-squad" class="class-panel hidden">
+          <div id="class-squad-locked-notice" class="squad-locked-notice hidden" role="alert">
+            <strong>🔒 지금은 모둠방 만들기가 잠겨 있습니다.</strong>
+            <span>선생님이 관리자 설정에서 학생 소규모 방 만들기를 꺼 두었어요. 친구나 선생님의 방 코드로 <strong>학생 · 코드 입장</strong> 탭에서 참여해 주세요.</span>
+          </div>
+          <div id="class-squad-form-wrap" class="squad-form-wrap">
+            <div class="class-form-grid">
+              <label class="field-group" for="class-squad-nick">
+                <span>내 닉네임 (최대 12자)</span>
+                <input id="class-squad-nick" type="text" maxlength="12" placeholder="예: 민수" autocomplete="off" />
+              </label>
+              <label class="field-group" for="class-squad-group-name">
+                <span>모둠 이름 (최대 16자)</span>
+                <input id="class-squad-group-name" type="text" maxlength="16" value="1모둠" placeholder="예: 1모둠" autocomplete="off" />
+              </label>
+              <div class="field-group">
+                <span>최대 인원</span>
+                <div id="class-squad-max-group" class="squad-cap-grid" role="group" aria-label="최대 인원 선택">
+                  <button type="button" class="squad-cap-btn" data-max="2" aria-pressed="false">2명</button>
+                  <button type="button" class="squad-cap-btn" data-max="3" aria-pressed="false">3명</button>
+                  <button type="button" class="squad-cap-btn active" data-max="4" aria-pressed="true">4명</button>
+                </div>
+              </div>
+              <div class="field-group">
+                <span>출제 단원 (교사 설정 · 읽기 전용)</span>
+                <div class="squad-unit-readonly">
+                  <span id="class-squad-unit-badge" class="chip chip-ok">단원 확인 중</span>
+                </div>
+              </div>
+            </div>
+            <div class="class-actions-row">
+              <button id="btn-class-create-squad" type="button" class="primary-btn">🍳 모둠방 만들기</button>
+              <button id="btn-class-create-squad-demo" type="button" class="coop-btn">로컬 데모로 모둠방 미리보기</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Student join form -->
         <div id="class-panel-student" class="class-panel hidden">
           <div class="class-join-row">
@@ -726,7 +766,8 @@
           </div>
 
           <div id="class-join-group-step" class="join-group-step hidden">
-            <span class="join-step-label">참여할 모둠 선택</span>
+            <span id="class-join-step-label" class="join-step-label">참여할 모둠 선택</span>
+            <div id="class-join-squad-hint" class="squad-join-hint hidden"></div>
             <div id="class-join-group-grid" class="join-group-grid"></div>
             <div class="class-actions-row">
               <button id="btn-class-join" type="button" class="primary-btn" disabled>대기실 입장</button>
@@ -748,7 +789,13 @@
             </div>
           </div>
           <p id="lobby-meta-desc" class="lobby-meta-desc"></p>
-          <div id="lobby-groups-grid" class="lobby-groups-grid"></div>
+          <div id="lobby-body" class="lobby-body">
+            <div id="lobby-groups-grid" class="lobby-groups-grid"></div>
+            <button id="lobby-squad-qr-card" type="button" class="lobby-squad-qr-card hidden" aria-label="QR 코드 크게 보기">
+              <div id="lobby-inline-qr-svg" class="lobby-inline-qr-svg"></div>
+              <span class="lobby-inline-qr-caption">스캔해서 바로 입장 (눌러서 확대)</span>
+            </button>
+          </div>
           <div class="class-actions-row">
             <button id="btn-class-start-game" type="button" class="primary-btn">전체 게임 시작</button>
             <button id="btn-lobby-leave" type="button" class="secondary-btn compact-btn">방 나가기</button>
@@ -908,6 +955,14 @@
           <input id="admin-json-file" type="file" accept=".json,application/json" class="hidden" />
           <button id="btn-admin-open-studio" type="button" class="secondary-btn admin-tool-btn">문제 스튜디오 편집기 열기</button>
           <button id="btn-admin-open-ranking" type="button" class="gold-btn admin-tool-btn">🏆 팀 랭킹 관리(삭제·초기화)</button>
+        </div>
+
+        <div class="admin-toggle-box">
+          <div>
+            <strong>학생 소규모 방 만들기 허용</strong>
+            <span class="setting-desc">켜면 학생들이 2~4명 모둠방을 직접 만들고 방장도 함께 플레이할 수 있어요</span>
+          </div>
+          <button id="btn-admin-toggle-squad" type="button" class="toggle-btn on admin-tool-btn" aria-pressed="true">허용 (켜짐)</button>
         </div>
 
         <div class="admin-pin-box">

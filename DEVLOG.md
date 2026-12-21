@@ -1,5 +1,26 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.7.0 업데이트 — 학생 주도 '소규모 모둠방 (2~4명)' & 방장 동시 플레이 (`main`)
+
+- **소규모 모둠방 생성·입장·동시 플레이 (`index.html`, `style.css`, `classroom.js`, `store.js`, `game.js`)**:
+  - 학급방 모달(`#classroomModal`)에 **`모둠방 만들기 (2~4명)`** 탭(`#tab-class-squad`)을 추가하고, 기존 `교사 · 방 만들기` / `학생 · 코드 입장` 탭과 함께 3열 탭 바(모든 버튼·탭·입력 `>= 48px`)로 개편.
+  - 학생용 간편 생성 폼: **내 닉네임(최대 12자)**, **모둠 이름(기본 `1모둠`, 최대 16자)**, **최대 인원(`2명`/`3명`/`4명`, 기본 `4명`)**, 교사가 설정한 `activeUnitIds` **읽기 전용 출제 단원 배지**(`#class-squad-unit-badge`).
+  - 생성 시 6자리 방 코드와 **인라인 QR 코드 카드**(`#lobby-squad-qr-card`, 눌러서 확대)가 즉시 표시되며, 방장 학생도 `g1` 플레이어(셰프, `👑 방장` 배지)로 자동 입장.
+  - 친구들은 `학생 · 코드 입장`에서 6자리 코드 입력 또는 QR 스캔 시 **모둠 선택 단계를 건너뛰고** 바로 모둠 대기실로 입장(정원 초과 차단, 대기실 퇴장 시 자리 즉시 반환 및 `groupId` 해제).
+  - 방장(`isHost`)은 1명 이상 모이면 **`🍳 게임 시작`**으로 교사 모니터 없이 같은 주방에서 즉시 협동 플레이(던지기·콤보·피버·화재·진화·MVP 포함)하며, 라운드 종료 시 **`🍳 다시 하기`** 및 **팀 랭킹 등록**(`quizTotal >= quizCorrect` 보정) 가능.
+- **Firebase 기존 보안 규칙 100% 호환 & 안전 정리 (`store.js`, `classroom.js`, `game.js`)**:
+  - 기존 `rooms/$roomCode` 구조(`meta.roomType = 'squad'`, 단일 모둠 `g1`, `meta.hostUid === auth.uid`)를 그대로 재사용하여 **`FIREBASE_SETUP.md` 보안 규칙 수정 없이** 생성·입장·시작·종료·플레이·랭킹 등록 통과.
+  - 방장이 대기실·경기·종료 화면에서 나가면 `meta.status = 'closed'`, `closedReason = 'host_left'`로 정리하고 동료를 안내 메시지와 함께 처음 화면으로 안전 복귀(종료된 코드 재조회·재입장 차단). 나가기 확인 모달에도 방장 종료 경고 문구 표시.
+- **교사 관리자 제어 토글 (`quiz.js`, `admin.js`, `index.html`, `style.css`)**:
+  - `#adminPanelModal`에 **`학생 소규모 방 만들기 허용`** 토글(`#btn-admin-toggle-squad`, 기본값: 켜짐, `localStorage` 영속 저장)을 추가하여 잠금 시 `🔒 모둠방 만들기` 탭 및 잠금 안내 문구 표시.
+- **검증 결과**:
+  - `node --check *.js`: `SYNTAX_OK`.
+  - 회귀 단위 테스트: `patch_a_test.mjs` **8/8**, `patch_b_test.mjs` **7/7**, `qa_v461_test.mjs` **4/4 통과**.
+  - 소규모 모둠방 테스트(`squad_v470_test.mjs`): **4/4 통과** (토글 영속 저장, 생성·직접 입장·정원 제한·대기실 자리 반환, 방장 동시 플레이·던지기/콤보/피버/화재/진화·MVP·랭킹·2라운드 재시작, 대기실/중도 퇴장 방 종료, `FIREBASE_SETUP.md` 엄격 보안 규칙·재귀 `undefined` 위반 0건, `style.css` `backdrop-filter <= 4` · `render3d.js` `PointLight <= 1` · `FIREBASE_SETUP.md` 무수정).
+  - 헤드리스 Chrome(`1000×600`, 터치, `verify_squad_v470_chrome.mjs`): **`CHROME_SQUAD_V470_OK`** (3탭·닫기·폼·정원 버튼·로비 버튼·관리자 토글 모두 `>= 48px`, 인라인 QR SVG & `👑 방장` 배지 확인, 방장 시작 시 모니터 숨김·나가기 경고 확인, 관리자 잠금 반영 확인, **콘솔/페이지 에러 0건, 겹침 0건**).
+
+---
+
 ## v4.6.1 업데이트 — 초등 교실 투입 전 최종 QA 버그 수정 (패치 A·B 통합 안정화) (`main`)
 
 - **치명(Critical) 버그 수정 (`store.js`)**:

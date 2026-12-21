@@ -19,6 +19,8 @@ import {
   getQuizSetForUnits,
   verifyAdminPin,
   saveAdminPin,
+  loadSquadRoomAllowed,
+  saveSquadRoomAllowed,
   sanitizeUnitIds,
   pruneMissingUnitIds,
 } from './quiz.js';
@@ -26,6 +28,7 @@ import {
 export function createAdminController({
   getCurrentUnitIds,
   onConfirmUnits,
+  onSquadSettingChange,
   onOpenStudio,
   onOpenRanking,
   onClose,
@@ -62,6 +65,7 @@ export function createAdminController({
   const btnImportJson = document.getElementById('btn-admin-import-json');
   const btnOpenStudio = document.getElementById('btn-admin-open-studio');
   const btnOpenRanking = document.getElementById('btn-admin-open-ranking');
+  const btnToggleSquad = document.getElementById('btn-admin-toggle-squad');
   const pinNewInput = document.getElementById('admin-pin-new');
   const pinConfirmInput = document.getElementById('admin-pin-confirm');
   const btnPinSave = document.getElementById('btn-admin-pin-save');
@@ -286,6 +290,16 @@ export function createAdminController({
       const badge = formatActiveUnitsBadge(draftUnitIds);
       summaryEl.textContent = `선택 중: ${badge} (${merged.questions.length}문항)`;
     }
+
+    renderSquadToggle();
+  }
+
+  function renderSquadToggle() {
+    if (!btnToggleSquad) return;
+    const allowed = loadSquadRoomAllowed();
+    btnToggleSquad.textContent = allowed ? '허용 (켜짐)' : '잠김 (꺼짐)';
+    btnToggleSquad.classList.toggle('on', allowed);
+    btnToggleSquad.setAttribute('aria-pressed', String(allowed));
   }
 
   // Bind PIN keypad
@@ -375,6 +389,25 @@ export function createAdminController({
     btnOpenRanking.addEventListener('click', () => {
       close({ notifyClose: false, keepUnlocked: true });
       if (onOpenRanking) onOpenRanking();
+    });
+  }
+
+  // Toggle student-created 2~4 player squad rooms (persisted locally)
+  if (btnToggleSquad) {
+    btnToggleSquad.addEventListener('click', () => {
+      const nextAllowed = !loadSquadRoomAllowed();
+      const res = saveSquadRoomAllowed(nextAllowed);
+      if (!res.ok) {
+        setStatus(res.error || '소규모 모둠방 설정 저장에 실패했습니다.', 'danger');
+        return;
+      }
+      renderSquadToggle();
+      if (onSquadSettingChange) onSquadSettingChange(nextAllowed);
+      const msg = nextAllowed
+        ? '학생 소규모 모둠방 만들기를 허용했습니다.'
+        : '학생 소규모 모둠방 만들기를 잠갔습니다.';
+      setStatus(msg, nextAllowed ? 'ok' : 'warn');
+      if (showNotice) showNotice(msg, nextAllowed ? 'success' : 'warn');
     });
   }
 

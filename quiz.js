@@ -24,6 +24,7 @@ export const ACTIVE_UNITS_STORAGE_KEY = 'cqs_active_unit_ids_v1';
 export const CUSTOM_UNITS_STORAGE_KEY = 'cqs_custom_units_v1';
 export const ADMIN_PIN_STORAGE_KEY = 'cqs_admin_pin_v1';
 export const DEFAULT_ADMIN_PIN = '1234';
+export const SQUAD_ROOM_ALLOWED_KEY = 'cqs_allow_squad_room_v1';
 
 export const BUILTIN_UNIT_MANIFEST = [
   { id: 'social_5_2_unit1', shortLabel: '1단원', unitNumber: 1, path: './data/quizzes/social_5_2_unit1.json' },
@@ -1055,3 +1056,12 @@ export function verifyAdminPin(pin) {
   return String(pin ?? '').trim() === getAdminPin();
 }
 
+export function loadSquadRoomAllowed() {
+  return safeReadStorage(SQUAD_ROOM_ALLOWED_KEY, true) !== false;
+}
+
+export function saveSquadRoomAllowed(allowed) {
+  const next = Boolean(allowed);
+  const res = safeWriteStorage(SQUAD_ROOM_ALLOWED_KEY, next);
+  return res.ok ? { ok: true, allowed: next } : { ok: false, error: res.error };
+}

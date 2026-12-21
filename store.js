@@ -2868,6 +2868,8 @@ export function createCloudStore(options = {}) {
   let statsFlushTimer = 0;
   let lastRushEmitted = false;
   let lastGameOverEmitted = false;
+  let closedEmitted = false;
+  let autoEndSentStartAt = 0;
 
   let state = {
     ...createFreshWorld(settings, 0),
@@ -2877,6 +2879,14 @@ export function createCloudStore(options = {}) {
     roomQuizCount: 0,
     localPlayerStats: makeEmptyActionStats(),
   };
+
+  function isSquadHost() {
+    return Boolean(roomMeta?.roomType === 'squad' && localUid && roomMeta?.hostUid === localUid);
+  }
+
+  function canManageRoom() {
+    return role === 'teacher' || isSquadHost();
+  }
 
   function bumpLocalRoundStat(key, delta = 1) {
     if (!delta || !(key in localRoundStats)) return;
@@ -3001,6 +3011,8 @@ export function createCloudStore(options = {}) {
       role,
       myGroupId,
       localUid,
+      isHost: Boolean(roomMeta && localUid && roomMeta.hostUid === localUid),
+      roomType: roomMeta?.roomType || 'classroom',
       connected,
       reconnectedFlash,
       meta: roomMeta ? deepClone(roomMeta) : null,
@@ -3175,7 +3187,9 @@ export function createCloudStore(options = {}) {
         const isNewRound = roundStart !== activeRoundStartAt;
         lastRushEmitted = false;
         lastGameOverEmitted = false;
+        closedEmitted = false;
         dashCollisionInFlight = false;
+        throwInFlight = false;
         state.phase = 'playing';
         state.paused = false;
         state.isRushTime = false;
@@ -3263,6 +3277,34 @@ export function createCloudStore(options = {}) {
       state.thrownItems = [];
       state.phase = 'title';
       state.activeQuiz = null;
+    } else if (roomMeta.status === 'closed') {
+      clearCatchTimers();
+      dashCollisionInFlight = false;
+      throwInFlight = false;
+      state.isRushTime = false;
+      state.isFever = false;
+      state.rushBannerTimer = 0;
+      state.floorItems = [];
+      state.thrownItems = [];
+      state.activeQuiz = null;
+      state.phase = 'title';
+      const me = state.players[localUid];
+      if (me) {
+        me.dashTimer = 0;
+        me.stunTimer = 0;
+        me.stunUntil = 0;
+        me.stunImmuneUntil = 0;
+        me.knockbackSeq = 0;
+        me.moveX = 0;
+        me.moveY = 0;
+        me.moving = false;
+        me.holdingInteract = false;
+        me.workingStationKey = null;
+      }
+      if (!closedEmitted) {
+        closedEmitted = true;
+        emit({ type: 'room_closed', reason: roomMeta.closedReason || 'host_left' });
+      }
     }
   }
 
@@ -4679,6 +4721,10 @@ export function createCloudStore(options = {}) {
             me.workingStationKey = null;
           }
           flushMemberStats().catch(() => {});
+          if (isSquadHost() && roomMeta.status === 'playing' && autoEndSentStartAt !== Number(roomMeta.startAt)) {
+            autoEndSentStartAt = Number(roomMeta.startAt) || 0;
+            endRoomGame().catch(() => {});
+          }
           lastGameOverEmitted = true;
           emit({ type: 'gameover', score: state.score });
           notify();
@@ -4903,6 +4949,68 @@ export function createCloudStore(options = {}) {
     return localUid;
   }
 
+  function attachStudentSubscriptions(targetCode, targetGroupId) {
+    function rebuildOtherGroupRosters(membersMap) {
+      const counts = {};
+      for (const gid of Object.keys(roomGroups)) {
+        if (gid !== targetGroupId) counts[gid] = {};
+      }
+      for (const [uid, m] of Object.entries(membersMap || {})) {
+        if (!m || m.role !== 'student' || !m.groupId || m.groupId === targetGroupId) continue;
+        if (!counts[m.groupId]) continue;
+        counts[m.groupId][uid] = {
+          id: uid,
+          name: m.name || '학생',
+          color: m.color || CHEF_COLORS[0],
+          online: m.online !== false,
+        };
+      }
+      for (const [gid, playersMap] of Object.entries(counts)) {
+        roomGroups[gid] = {
+          ...roomGroups[gid],
+          players: playersMap,
+        };
+      }
+    }
+
+    backend.setDisconnectOffline(`rooms/${targetCode}/members/${localUid}`);
+    backend.setDisconnectOffline(`rooms/${targetCode}/groups/${targetGroupId}/players/${localUid}`);
+
+    unsubs.push(
+      backend.subscribe(`rooms/${targetCode}/meta`, (meta) => {
+        if (!meta) return;
+        roomMeta = meta;
+        syncPhaseFromMeta();
+        notify();
+        notifyRoom();
+      }),
+      backend.subscribe(`rooms/${targetCode}/quizSet`, (qSet) => {
+        if (qSet) {
+          roomQuizSet = qSet;
+          syncRoomQuizInfo();
+          notify();
+        }
+      }),
+      backend.subscribe(`rooms/${targetCode}/members`, (members) => {
+        if (members) {
+          roomMembers = members;
+          rebuildOtherGroupRosters(members);
+        }
+        notifyRoom();
+        if (state.phase === 'gameover') {
+          notify();
+        }
+      }),
+      backend.subscribe(`rooms/${targetCode}/groups/${targetGroupId}`, (grp) => {
+        if (!grp) return;
+        roomGroups[targetGroupId] = grp;
+        syncLocalWorldFromGroup(grp);
+        notify();
+        notifyRoom();
+      }),
+    );
+  }
+
   async function createRoom({ teacherName = '선생님', groupCount = 4, maxPerGroup = 4, durationSec = 180, quizSet = null, activeUnitIds = null, quizTrigger = 'order', difficultyPreset = 'normal' } = {}) {
     await connect();
     clearSubscriptions();
@@ -4929,9 +5037,10 @@ export function createCloudStore(options = {}) {
 
     const meta = {
       roomCode: code,
+      roomType: 'classroom',
       hostUid: localUid,
       teacherName: String(teacherName || '선생님').slice(0, 20),
-      status: 'lobby', // 'lobby' | 'playing' | 'finished'
+      status: 'lobby', // 'lobby' | 'playing' | 'finished' | 'closed'
       groupCount: gc,
       maxPerGroup: mp,
       durationSec: dur,
@@ -4969,6 +5078,8 @@ export function createCloudStore(options = {}) {
     roomCode = code;
     role = 'teacher';
     myGroupId = null;
+    closedEmitted = false;
+    autoEndSentStartAt = 0;
     roomMeta = meta;
     roomQuizSet = roomData.quizSet;
     syncRoomQuizInfo();
@@ -4991,6 +5102,114 @@ export function createCloudStore(options = {}) {
     return { ok: true, roomCode: code, room: getRoomSnapshot() };
   }
 
+  async function createSquadRoom({ nickname, groupName = '1모둠', maxPlayers = 4, durationSec = 180, quizSet = null, activeUnitIds = null, quizTrigger = 'order', difficultyPreset = 'normal' } = {}) {
+    const cleanNick = String(nickname || '').trim().slice(0, 12);
+    if (!cleanNick) {
+      return { ok: false, error: '닉네임을 입력해 주세요.' };
+    }
+    const cleanGroupName = String(groupName || '').trim().slice(0, 16) || '1모둠';
+    await connect();
+    clearSubscriptions();
+
+    let code = generateRoomCode(6);
+    for (let i = 0; i < 6; i += 1) {
+      const existing = await backend.get(`rooms/${code}/meta`);
+      if (!existing) break;
+      code = generateRoomCode(6);
+    }
+
+    const mp = clamp(Math.round(Number(maxPlayers) || 4), 2, 4);
+    const dur = clamp(Math.round(Number(durationSec) || 180), 60, 600);
+    const roomActiveUnitIds = sanitizeUnitIds(activeUnitIds || loadActiveUnitIds());
+    const qSet = quizSet || getQuizSetForUnits(roomActiveUnitIds) || getActiveQuizSet();
+    const now = serverNow();
+
+    const hostPlayerMap = {
+      [localUid]: {
+        id: localUid,
+        name: cleanNick,
+        color: CHEF_COLORS[0],
+        online: true,
+      },
+    };
+    const groups = {
+      g1: buildInitialGroupState('g1', cleanGroupName, hostPlayerMap, { difficultyPreset }, now),
+    };
+
+    const meta = {
+      roomCode: code,
+      roomType: 'squad',
+      hostUid: localUid,
+      hostName: cleanNick,
+      teacherName: cleanNick,
+      status: 'lobby', // 'lobby' | 'playing' | 'finished' | 'closed'
+      groupCount: 1,
+      maxPerGroup: mp,
+      durationSec: dur,
+      activeUnitIds: roomActiveUnitIds,
+      quizTrigger: ['order', 'serve', 'both'].includes(quizTrigger) ? quizTrigger : 'order',
+      difficultyPreset: DIFFICULTY_PRESETS[difficultyPreset] ? difficultyPreset : 'normal',
+      startAt: 0,
+      endAt: 0,
+      createdAt: now,
+    };
+
+    const roomData = {
+      meta,
+      quizSet: {
+        id: qSet.id,
+        title: qSet.title,
+        questions: qSet.questions,
+      },
+      members: {
+        [localUid]: {
+          uid: localUid,
+          name: cleanNick,
+          role: 'student',
+          isHost: true,
+          groupId: 'g1',
+          color: CHEF_COLORS[0],
+          online: true,
+          joinedAt: now,
+          stats: {
+            quizAsked: 0,
+            quizCorrect: 0,
+            quizFirstTry: 0,
+            quizWrong: 0,
+            interactions: 0,
+            served: 0,
+            washed: 0,
+            chopped: 0,
+            dashed: 0,
+            bonked: 0,
+          },
+        },
+      },
+      groups,
+    };
+
+    await backend.set(`rooms/${code}`, roomData);
+
+    roomCode = code;
+    role = 'student';
+    myGroupId = 'g1';
+    myNickname = cleanNick;
+    closedEmitted = false;
+    autoEndSentStartAt = 0;
+    roomMeta = meta;
+    roomQuizSet = roomData.quizSet;
+    roomMembers = roomData.members;
+    roomGroups = groups;
+    syncRoomQuizInfo();
+    syncLocalWorldFromGroup(roomData.groups.g1);
+    syncPhaseFromMeta();
+    attachStudentSubscriptions(code, 'g1');
+    notifyRoom();
+    notify();
+
+    return { ok: true, roomCode: code, groupId: 'g1', room: getRoomSnapshot() };
+  }
+
   async function lookupRoom(rawCode) {
     const code = String(rawCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (code.length !== 6) {
@@ -5000,6 +5219,9 @@ export function createCloudStore(options = {}) {
     const room = await backend.get(`rooms/${code}`);
     if (!room || !room.meta) {
       return { ok: false, error: `'${code}' 방을 찾을 수 없습니다.` };
+    }
+    if (room.meta.status === 'closed') {
+      return { ok: false, error: '방장이 나가 종료된 모둠방입니다.' };
     }
     if (room.meta.status === 'finished') {
       return { ok: false, error: '이미 종료된 학급방입니다.' };
@@ -5029,68 +5251,6 @@ export function createCloudStore(options = {}) {
     await connect();
     clearSubscriptions();
 
-    function attachStudentSubscriptions(targetCode, targetGroupId) {
-      function rebuildOtherGroupRosters(membersMap) {
-        const counts = {};
-        for (const gid of Object.keys(roomGroups)) {
-          if (gid !== targetGroupId) counts[gid] = {};
-        }
-        for (const [uid, m] of Object.entries(membersMap || {})) {
-          if (!m || m.role !== 'student' || !m.groupId || m.groupId === targetGroupId) continue;
-          if (!counts[m.groupId]) continue;
-          counts[m.groupId][uid] = {
-            id: uid,
-            name: m.name || '학생',
-            color: m.color || CHEF_COLORS[0],
-            online: m.online !== false,
-          };
-        }
-        for (const [gid, playersMap] of Object.entries(counts)) {
-          roomGroups[gid] = {
-            ...roomGroups[gid],
-            players: playersMap,
-          };
-        }
-      }
-
-      backend.setDisconnectOffline(`rooms/${targetCode}/members/${localUid}`);
-      backend.setDisconnectOffline(`rooms/${targetCode}/groups/${targetGroupId}/players/${localUid}`);
-
-      unsubs.push(
-        backend.subscribe(`rooms/${targetCode}/meta`, (meta) => {
-          if (!meta) return;
-          roomMeta = meta;
-          syncPhaseFromMeta();
-          notify();
-          notifyRoom();
-        }),
-        backend.subscribe(`rooms/${targetCode}/quizSet`, (qSet) => {
-          if (qSet) {
-            roomQuizSet = qSet;
-            syncRoomQuizInfo();
-            notify();
-          }
-        }),
-        backend.subscribe(`rooms/${targetCode}/members`, (members) => {
-          if (members) {
-            roomMembers = members;
-            rebuildOtherGroupRosters(members);
-          }
-          notifyRoom();
-          if (state.phase === 'gameover') {
-            notify();
-          }
-        }),
-        backend.subscribe(`rooms/${targetCode}/groups/${targetGroupId}`, (grp) => {
-          if (!grp) return;
-          roomGroups[targetGroupId] = grp;
-          syncLocalWorldFromGroup(grp);
-          notify();
-          notifyRoom();
-        }),
-      );
-    }
-
     // Mid-game student rejoin (strictly updates only own member & own group player nodes)
     const preRoom = await backend.get(`rooms/${code}`);
     if (preRoom?.meta?.status === 'playing') {
@@ -5107,6 +5267,8 @@ export function createCloudStore(options = {}) {
         role = 'student';
         myGroupId = targetGroupId;
         myNickname = prevMem.name || cleanName;
+        closedEmitted = false;
+        autoEndSentStartAt = 0;
         roomMeta = preRoom.meta;
         roomQuizSet = preRoom.quizSet || null;
         syncRoomQuizInfo();
@@ -5158,6 +5320,10 @@ export function createCloudStore(options = {}) {
       joinError = null;
       if (!room || !room.meta) {
         joinError = '존재하지 않는 방 코드입니다.';
+        return undefined;
+      }
+      if (room.meta.status === 'closed') {
+        joinError = '방장이 나가 종료된 모둠방입니다.';
         return undefined;
       }
       if (room.meta.status === 'finished') {
@@ -5245,6 +5411,8 @@ export function createCloudStore(options = {}) {
     role = 'student';
     myGroupId = groupId;
     myNickname = cleanName;
+    closedEmitted = false;
+    autoEndSentStartAt = 0;
     roomMeta = res.value.meta;
     roomQuizSet = res.value.quizSet;
     syncRoomQuizInfo();
@@ -5280,14 +5448,20 @@ export function createCloudStore(options = {}) {
   }
 
   async function startRoomGame() {
-    if (!roomCode || role !== 'teacher') return { ok: false };
+    if (!roomCode || !canManageRoom()) return { ok: false };
     const now = serverNow();
     const dur = Number(roomMeta?.durationSec) || ROUND_DURATION;
     const startAt = now + 2500;
     const endAt = startAt + dur * 1000;
 
-    await backend.runTransaction(`rooms/${roomCode}`, (room) => {
+    let startError = null;
+    const txRes = await backend.runTransaction(`rooms/${roomCode}`, (room) => {
+      startError = null;
       if (!room || !room.meta) return undefined;
+      if (room.meta.status === 'closed') {
+        startError = '종료된 모둠방입니다.';
+        return undefined;
+      }
       room.meta.status = 'playing';
       room.meta.startAt = startAt;
       room.meta.endAt = endAt;
@@ -5319,11 +5493,14 @@ export function createCloudStore(options = {}) {
       }
       return room;
     });
+    if (!txRes.committed) {
+      return { ok: false, error: startError || '게임을 시작하지 못했습니다.' };
+    }
     return { ok: true, startAt, endAt };
   }
 
   async function endRoomGame() {
-    if (!roomCode || role !== 'teacher') return { ok: false };
+    if (!roomCode || !canManageRoom()) return { ok: false };
     await backend.update(`rooms/${roomCode}/meta`, { status: 'finished', endAt: serverNow() });
     return { ok: true };
   }
@@ -5331,7 +5508,34 @@ export function createCloudStore(options = {}) {
   async function leaveRoom() {
     if (roomCode && localUid) {
       await flushMemberStats().catch(() => {});
-      if (myGroupId && role === 'student') {
+      const hostClosingSquad = isSquadHost() && roomMeta?.status !== 'closed';
+      const lobbyLeaveNonHost = !hostClosingSquad && roomMeta?.status === 'lobby' && myGroupId && role === 'student';
+      let removedFromLobby = false;
+
+      if (hostClosingSquad) {
+        try {
+          await backend.update(`rooms/${roomCode}/meta`, {
+            status: 'closed',
+            closedReason: 'host_left',
+            endAt: serverNow(),
+          });
+        } catch {
+          // Ignore offline room-close errors
+        }
+      } else if (lobbyLeaveNonHost) {
+        try {
+          const txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+            if (!raw) return undefined;
+            const group = normalizeGroupForTx(raw);
+            if (!group.players[localUid]) return undefined;
+            delete group.players[localUid];
+            return group;
+          });
+          removedFromLobby = Boolean(txRes.committed);
+        } catch {
+          // Ignore offline lobby-seat cleanup errors
+        }
+      } else if (myGroupId && role === 'student') {
         try {
           await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
             if (!raw) return undefined;
@@ -5372,8 +5576,11 @@ export function createCloudStore(options = {}) {
         }
       }
       try {
-        await backend.update(`rooms/${roomCode}/members/${localUid}`, { online: false });
-        if (myGroupId) {
+        await backend.update(
+          `rooms/${roomCode}/members/${localUid}`,
+          removedFromLobby ? { online: false, groupId: null } : { online: false },
+        );
+        if (myGroupId && !removedFromLobby) {
           await backend.update(`rooms/${roomCode}/groups/${myGroupId}/players/${localUid}`, { online: false });
         }
       } catch {
@@ -5384,6 +5591,8 @@ export function createCloudStore(options = {}) {
     clearSubscriptions();
     throwInFlight = false;
     dashCollisionInFlight = false;
+    closedEmitted = false;
+    autoEndSentStartAt = 0;
     roomCode = null;
     role = null;
     myGroupId = null;
@@ -5421,6 +5630,8 @@ export function createCloudStore(options = {}) {
         mode: backend.type === 'memory' ? 'cloud-demo' : 'cloud',
         roomCode,
         role,
+        isHost: Boolean(roomMeta && localUid && roomMeta.hostUid === localUid),
+        roomType: roomMeta?.roomType || 'classroom',
         groupId: myGroupId,
         connected,
         multiChefReady: true,
@@ -5429,6 +5640,7 @@ export function createCloudStore(options = {}) {
     // Classroom lifecycle APIs
     connect,
     createRoom,
+    createSquadRoom,
     lookupRoom,
     joinRoom,
     switchGroup,

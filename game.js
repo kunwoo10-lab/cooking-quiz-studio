@@ -296,6 +296,10 @@ admin = createAdminController({
   onConfirmUnits(unitIds) {
     store.dispatch({ type: 'SET_ACTIVE_UNITS', payload: { unitIds } });
     updateActiveSetLabels();
+    classroom?.refreshSquadAccess?.();
+  },
+  onSquadSettingChange() {
+    classroom?.refreshSquadAccess?.();
   },
   onOpenStudio() {
     resetAllInputs();
@@ -870,9 +874,10 @@ async function submitGameOverRanking() {
   const coop = getCoopGroupInfo();
   const { unitKey, unitLabel } = resolveRankingUnit(state.activeUnitIds, coop?.quizTitle || state.roomQuizTitle || '');
   const quizCorrect = coop?.hasMemberStats ? coop.quizCorrect : (Number(state.quizStats?.correct) || 0);
-  const quizTotal = coop?.hasMemberStats
+  const rawQuizTotal = coop?.hasMemberStats
     ? coop.quizTotal
     : (Number(state.quizStats?.asked) || 0) + (Number(state.quizStats?.wrongAttempts) || 0);
+  const quizTotal = Math.max(quizCorrect, rawQuizTotal);
   const entry = {
     teamName,
     members: (gameoverRankMembers?.value || '').trim().slice(0, 40),
@@ -998,6 +1003,11 @@ function syncGameOver(state) {
   statCombo.textContent = `${state.maxCombo}회`;
   statQuiz.textContent = `${state.quizStats.correct}문항 (${state.quizStats.firstTryCorrect}회 첫시도)`;
   statWashed.textContent = `${state.washedCount}개`;
+  if (btnRestart) {
+    const meta = store.getMeta?.() || {};
+    const isSquadHost = meta.adapter === 'cloudStore' && meta.roomType === 'squad' && meta.isHost;
+    btnRestart.textContent = isSquadHost ? '🍳 다시 하기' : '다시 도전';
+  }
 }
 
 function syncHud(state) {
@@ -1390,6 +1400,14 @@ for (const btn of touchModeBtns) {
 btnExit.addEventListener('click', () => {
   ensureAudio();
   resetAllInputs();
+  const exitDesc = exitModal?.querySelector('.confirm-desc');
+  if (exitDesc) {
+    const meta = store.getMeta?.() || {};
+    const isSquadHost = meta.adapter === 'cloudStore' && meta.roomType === 'squad' && meta.isHost;
+    exitDesc.textContent = isSquadHost
+      ? '방장이 나가면 소규모 모둠방이 종료되고 친구들도 처음 화면으로 돌아갑니다.'
+      : '진행 중인 주문과 현재 점수는 저장되지 않습니다.';
+  }
   exitOpen = true;
   if (store.getState().phase === 'playing') {
     store.dispatch({ type: 'PAUSE_GAME' });
@@ -1414,18 +1432,40 @@ btnExitConfirm.addEventListener('click', () => {
   admin.close({ notifyClose: false });
   rankingModal?.close?.();
   resetAllInputs();
-  if (store.getMeta?.().adapter === 'cloudStore') {
+  const meta = store.getMeta?.() || {};
+  if (meta.adapter === 'cloudStore') {
+    if (meta.roomType === 'squad' && meta.isHost) {
+      showNotice('방장이 나가 소규모 모둠방이 종료되었습니다.', 'info');
+    }
     classroom.leaveActiveRoom();
   } else {
     store.dispatch({ type: 'RETURN_TO_TITLE' });
   }
 });
 
-btnRestart.addEventListener('click', () => {
+btnRestart.addEventListener('click', async () => {
   ensureAudio();
   rankingModal?.close?.();
-  if (store.getMeta?.().adapter === 'cloudStore') {
-    showNotice('선생님이 다음 라운드를 시작하면 자동으로 다시 시작됩니다!', 'info');
+  const meta = store.getMeta?.() || {};
+  if (meta.adapter === 'cloudStore') {
+    if (meta.roomType === 'squad' && meta.isHost) {
+      btnRestart.disabled = true;
+      try {
+        const res = await store.startRoomGame();
+        if (!res?.ok) {
+          showNotice(res?.error || '새 라운드를 시작하지 못했습니다.', 'danger');
+        }
+      } finally {
+        btnRestart.disabled = false;
+      }
+      return;
+    }
+    showNotice(
+      meta.roomType === 'squad'
+        ? '방장이 다시 하기를 누르면 자동으로 새 라운드가 시작됩니다!'
+        : '선생님이 다음 라운드를 시작하면 자동으로 다시 시작됩니다!',
+      'info',
+    );
     return;
   }
   soloRoundSeq += 1;
@@ -1457,7 +1497,11 @@ for (const inputEl of [gameoverRankTeam, gameoverRankMembers]) {
 
 btnToTitle.addEventListener('click', () => {
   rankingModal?.close?.();
-  if (store.getMeta?.().adapter === 'cloudStore') {
+  const meta = store.getMeta?.() || {};
+  if (meta.adapter === 'cloudStore') {
+    if (meta.roomType === 'squad' && meta.isHost) {
+      showNotice('방장이 나가 소규모 모둠방이 종료되었습니다.', 'info');
+    }
     classroom.leaveActiveRoom();
   } else {
     store.dispatch({ type: 'RETURN_TO_TITLE' });

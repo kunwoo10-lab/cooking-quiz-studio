@@ -23,6 +23,7 @@ import {
   getQuizSetForUnits,
   loadActiveUnitIds,
   formatActiveUnitsBadge,
+  loadSquadRoomAllowed,
   SOCIAL_UNIT_IDS,
 } from './quiz.js';
 import {
@@ -79,14 +80,17 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       close() {},
       isModalOpen() { return false; },
       leaveActiveRoom() {},
+      refreshSquadAccess() {},
       getActiveCloudStore() { return null; },
     };
   }
 
   // DOM refs
   const tabTeacher = document.getElementById('tab-class-teacher');
+  const tabSquad = document.getElementById('tab-class-squad');
   const tabStudent = document.getElementById('tab-class-student');
   const panelTeacher = document.getElementById('class-panel-teacher');
+  const panelSquad = document.getElementById('class-panel-squad');
   const panelStudent = document.getElementById('class-panel-student');
   const panelLobby = document.getElementById('class-panel-lobby');
   const classTabsWrap = document.getElementById('class-tabs-wrap');
@@ -106,11 +110,23 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   const btnCreateRoom = document.getElementById('btn-class-create');
   const btnCreateDemo = document.getElementById('btn-class-create-demo');
 
+  // Student squad room form
+  const squadLockedNotice = document.getElementById('class-squad-locked-notice');
+  const squadFormWrap = document.getElementById('class-squad-form-wrap');
+  const squadNickInput = document.getElementById('class-squad-nick');
+  const squadGroupNameInput = document.getElementById('class-squad-group-name');
+  const squadCapBtns = Array.from(document.querySelectorAll('#class-squad-max-group .squad-cap-btn'));
+  const squadUnitBadge = document.getElementById('class-squad-unit-badge');
+  const btnCreateSquad = document.getElementById('btn-class-create-squad');
+  const btnCreateSquadDemo = document.getElementById('btn-class-create-squad-demo');
+
   // Student form
   const joinCodeInput = document.getElementById('class-join-code');
   const joinNickInput = document.getElementById('class-join-nick');
   const btnLookupRoom = document.getElementById('btn-class-lookup');
   const joinGroupStep = document.getElementById('class-join-group-step');
+  const joinStepLabel = document.getElementById('class-join-step-label');
+  const joinSquadHint = document.getElementById('class-join-squad-hint');
   const joinGroupGrid = document.getElementById('class-join-group-grid');
   const btnJoinRoom = document.getElementById('btn-class-join');
 
@@ -118,7 +134,10 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   const lobbyCodeEl = document.getElementById('lobby-room-code');
   const lobbyModeChip = document.getElementById('lobby-mode-chip');
   const lobbyMetaDesc = document.getElementById('lobby-meta-desc');
+  const lobbyBody = document.getElementById('lobby-body');
   const lobbyGroupsGrid = document.getElementById('lobby-groups-grid');
+  const lobbySquadQrCard = document.getElementById('lobby-squad-qr-card');
+  const lobbyInlineQrSvg = document.getElementById('lobby-inline-qr-svg');
   const btnShowQr = document.getElementById('btn-show-qr');
   const btnCopyJoinLink = document.getElementById('btn-copy-join-link');
   const btnStartClassGame = document.getElementById('btn-class-start-game');
@@ -177,11 +196,30 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   let createBusy = false;
   let joinBusy = false;
   let roundActionBusy = false;
+  let squadCreateBusy = false;
+  let selectedSquadMax = 4;
+  let closingRoom = false;
+  let renderedInlineQrCode = '';
   const demoSharedRoot = { data: {}, watchers: new Set(), connWatchers: new Set(), connected: true, uidSeq: 0 };
 
   function setStatus(msg, tone = 'muted') {
     statusEl.textContent = msg;
     statusEl.className = `class-status tone-${tone}`;
+  }
+
+  function refreshSquadPanel() {
+    const allowed = loadSquadRoomAllowed();
+    if (tabSquad) {
+      tabSquad.classList.toggle('locked', !allowed);
+      tabSquad.textContent = allowed ? '모둠방 만들기 (2~4명)' : '🔒 모둠방 만들기';
+    }
+    if (squadLockedNotice) squadLockedNotice.classList.toggle('hidden', allowed);
+    if (squadFormWrap) squadFormWrap.classList.toggle('hidden', !allowed);
+    if (squadUnitBadge) {
+      const activeIds = loadActiveUnitIds();
+      const activeSet = getQuizSetForUnits(activeIds);
+      squadUnitBadge.textContent = `${formatActiveUnitsBadge(activeIds)} (${activeSet.questions.length}문항)`;
+    }
   }
 
   function refreshFirebaseBanner() {
@@ -191,6 +229,10 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     demoNotice.classList.toggle('hidden', ready);
     btnCreateRoom.classList.toggle('hidden', !ready);
     btnCreateDemo.textContent = ready ? '데모로 미리보기' : '로컬 데모로 학급방 미리보기';
+    if (btnCreateSquad) btnCreateSquad.classList.toggle('hidden', !ready);
+    if (btnCreateSquadDemo) {
+      btnCreateSquadDemo.textContent = ready ? '데모로 미리보기' : '로컬 데모로 모둠방 미리보기';
+    }
   }
 
   function populateQuizSets() {
@@ -226,18 +268,27 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     if (curSettings.difficultyPreset && ['easy', 'normal', 'hard'].includes(curSettings.difficultyPreset)) {
       presetSelect.value = curSettings.difficultyPreset;
     }
+    refreshSquadPanel();
   }
 
   function showTab(tab) {
     const isTeacher = tab === 'teacher';
+    const isSquad = tab === 'squad';
+    const isStudent = tab === 'student';
     tabTeacher.classList.toggle('active', isTeacher);
     tabTeacher.setAttribute('aria-selected', String(isTeacher));
-    tabStudent.classList.toggle('active', !isTeacher);
-    tabStudent.setAttribute('aria-selected', String(!isTeacher));
+    if (tabSquad) {
+      tabSquad.classList.toggle('active', isSquad);
+      tabSquad.setAttribute('aria-selected', String(isSquad));
+    }
+    tabStudent.classList.toggle('active', isStudent);
+    tabStudent.setAttribute('aria-selected', String(isStudent));
     panelTeacher.classList.toggle('hidden', !isTeacher);
-    panelStudent.classList.toggle('hidden', isTeacher);
+    if (panelSquad) panelSquad.classList.toggle('hidden', !isSquad);
+    panelStudent.classList.toggle('hidden', !isStudent);
     panelLobby.classList.add('hidden');
     classTabsWrap.classList.remove('hidden');
+    if (isSquad) refreshSquadPanel();
   }
 
   function initCloudInstance(useDemo = false) {
@@ -264,6 +315,25 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
 
     roomUnsub = cloud.onRoomChange((snap) => {
       if (!snap.roomCode || !snap.meta) return;
+      if (snap.meta.status === 'closed') {
+        if (!closingRoom) {
+          closingRoom = true;
+          foundRoomInfo = null;
+          selectedJoinGroupId = null;
+          leaveActiveRoom()
+            .then(() => {
+              close();
+              const closedMsg = '방장이 방을 나가 소규모 모둠방이 종료되었습니다. 처음 화면으로 돌아갑니다.';
+              setStatus(closedMsg, 'warn');
+              if (showNotice) showNotice(closedMsg, 'warn');
+            })
+            .finally(() => {
+              closingRoom = false;
+            });
+        }
+        return;
+      }
+
       renderLobby(snap);
       renderMonitor(snap);
 
@@ -318,18 +388,34 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
 
   function renderLobby(snap) {
     if (!snap?.meta) return;
+    const isSquad = snap.meta.roomType === 'squad';
+    const isHost = Boolean(snap.localUid && snap.meta.hostUid === snap.localUid);
     lobbyCodeEl.textContent = snap.roomCode;
     lobbyModeChip.textContent = snap.backendType === 'memory' ? '로컬 데모 미리보기' : 'Firebase 실시간';
     lobbyModeChip.className = `chip ${snap.backendType === 'memory' ? 'chip-warn' : 'chip-ok'}`;
     const qTitle = snap.quizSet?.title || '퀴즈 세트';
     const qCount = snap.quizSet?.questions?.length || 0;
-    lobbyMetaDesc.textContent = `${snap.meta.groupCount}모둠 · 최대 ${snap.meta.maxPerGroup}명/모둠 · ${Math.round(snap.meta.durationSec / 60)}분 · ${qTitle} (${qCount}문항)`;
+    lobbyMetaDesc.textContent = isSquad
+      ? `소규모 모둠방 · 최대 ${snap.meta.maxPerGroup}명 · ${Math.round(snap.meta.durationSec / 60)}분 · ${qTitle} (${qCount}문항)`
+      : `${snap.meta.groupCount}모둠 · 최대 ${snap.meta.maxPerGroup}명/모둠 · ${Math.round(snap.meta.durationSec / 60)}분 · ${qTitle} (${qCount}문항)`;
+
+    if (lobbyBody) lobbyBody.classList.toggle('is-squad', isSquad);
+    if (lobbySquadQrCard) lobbySquadQrCard.classList.toggle('hidden', !isSquad);
+    if (isSquad && lobbyInlineQrSvg && snap.roomCode && renderedInlineQrCode !== snap.roomCode) {
+      const qr = qrcode(0, 'M');
+      qr.addData(buildJoinUrl(snap.roomCode));
+      qr.make();
+      lobbyInlineQrSvg.innerHTML = qr.createSvgTag(4, 2);
+      renderedInlineQrCode = snap.roomCode;
+    }
 
     lobbyGroupsGrid.innerHTML = '';
     const gIds = Object.keys(snap.groups || {}).sort();
+    let totalPlayers = 0;
     for (const gid of gIds) {
       const grp = snap.groups[gid];
       const players = Object.values(grp.players || {});
+      totalPlayers += players.length;
       const isMine = snap.role === 'student' && snap.myGroupId === gid;
 
       const card = document.createElement('div');
@@ -358,13 +444,19 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
           dot.className = 'roster-dot';
           dot.style.background = p.color || '#D95B38';
           pill.append(dot, document.createTextNode(p.name || '셰프'));
+          if (isSquad && p.id === snap.meta.hostUid) {
+            const hostBadge = document.createElement('span');
+            hostBadge.className = 'roster-host-badge';
+            hostBadge.textContent = '👑 방장';
+            pill.appendChild(hostBadge);
+          }
           roster.appendChild(pill);
         }
       }
 
       card.append(head, roster);
 
-      if (snap.role === 'student' && !isMine && snap.meta.status === 'lobby') {
+      if (!isSquad && snap.role === 'student' && !isMine && snap.meta.status === 'lobby') {
         const moveBtn = document.createElement('button');
         moveBtn.type = 'button';
         moveBtn.className = 'mini-btn';
@@ -381,10 +473,17 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       lobbyGroupsGrid.appendChild(card);
     }
 
-    btnStartClassGame.classList.toggle('hidden', snap.role !== 'teacher');
-    btnStartClassGame.textContent = snap.backendType === 'memory'
-      ? '게임 시작 (모니터 미리보기)'
-      : '전체 게임 시작';
+    const canStart = snap.role === 'teacher' || (isSquad && isHost);
+    btnStartClassGame.classList.toggle('hidden', !canStart);
+    if (isSquad) {
+      btnStartClassGame.textContent = '🍳 게임 시작';
+      btnStartClassGame.disabled = totalPlayers < 1;
+    } else {
+      btnStartClassGame.textContent = snap.backendType === 'memory'
+        ? '게임 시작 (모니터 미리보기)'
+        : '전체 게임 시작';
+      btnStartClassGame.disabled = false;
+    }
   }
 
   function renderMonitor(snap) {
@@ -874,6 +973,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
 
       classTabsWrap.classList.add('hidden');
       panelTeacher.classList.add('hidden');
+      if (panelSquad) panelSquad.classList.add('hidden');
       panelStudent.classList.add('hidden');
       panelLobby.classList.remove('hidden');
       renderLobby(res.room);
@@ -890,6 +990,164 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   btnCreateRoom.addEventListener('click', () => handleCreateRoom(false));
   btnCreateDemo.addEventListener('click', () => handleCreateRoom(true));
 
+  async function handleCreateSquadRoom(useDemo = false) {
+    if (!loadSquadRoomAllowed()) {
+      refreshSquadPanel();
+      setStatus('선생님이 학생 소규모 모둠방 만들기를 잠가 두었습니다.', 'warn');
+      return;
+    }
+    if (squadCreateBusy) return;
+    const nick = squadNickInput?.value.trim() || '';
+    if (!nick) {
+      setStatus('내 닉네임을 입력해 주세요.', 'warn');
+      squadNickInput?.focus();
+      return;
+    }
+    const groupName = squadGroupNameInput?.value.trim() || '1모둠';
+    const maxPlayers = selectedSquadMax;
+
+    squadCreateBusy = true;
+    if (btnCreateSquad) btnCreateSquad.disabled = true;
+    if (btnCreateSquadDemo) btnCreateSquadDemo.disabled = true;
+    try {
+      setStatus(useDemo ? '로컬 데모 모둠방을 준비하는 중...' : '소규모 모둠방을 생성하는 중...', 'info');
+      await initQuizUnits();
+      const activeUnitIds = loadActiveUnitIds();
+      let chosenSet = getQuizSetForUnits(activeUnitIds);
+      if (!chosenSet || !Array.isArray(chosenSet.questions) || chosenSet.questions.length === 0) {
+        const lib = loadQuizLibrary();
+        chosenSet = getActiveQuizSet(lib);
+      }
+      const curSettings = getCurrentSettings ? getCurrentSettings() : {};
+      const instance = initCloudInstance(useDemo);
+      const res = await instance.createSquadRoom({
+        nickname: nick,
+        groupName,
+        maxPlayers,
+        durationSec: 180,
+        quizSet: chosenSet,
+        activeUnitIds,
+        quizTrigger: curSettings.quizTrigger || 'order',
+        difficultyPreset: curSettings.difficultyPreset || 'normal',
+      });
+      if (!res.ok) {
+        setStatus(res.error || '모둠방 생성에 실패했습니다.', 'danger');
+        return;
+      }
+      if (onAttachStore) onAttachStore(instance);
+      classTabsWrap.classList.add('hidden');
+      panelTeacher.classList.add('hidden');
+      if (panelSquad) panelSquad.classList.add('hidden');
+      panelStudent.classList.add('hidden');
+      panelLobby.classList.remove('hidden');
+      renderLobby(res.room);
+      setStatus(`모둠방 코드 ${res.roomCode} 생성 완료! 친구들이 입장하면 [🍳 게임 시작]을 눌러 주세요.`, 'ok');
+    } catch (err) {
+      setStatus(err?.message || '모둠방 생성 중 오류가 발생했습니다.', 'danger');
+    } finally {
+      squadCreateBusy = false;
+      if (btnCreateSquad) btnCreateSquad.disabled = false;
+      if (btnCreateSquadDemo) btnCreateSquadDemo.disabled = false;
+    }
+  }
+
+  for (const btn of squadCapBtns) {
+    btn.addEventListener('click', () => {
+      const cap = Number(btn.dataset.max);
+      if (![2, 3, 4].includes(cap)) return;
+      selectedSquadMax = cap;
+      for (const b of squadCapBtns) {
+        const active = b === btn;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      }
+    });
+  }
+
+  if (btnCreateSquad) btnCreateSquad.addEventListener('click', () => handleCreateSquadRoom(false));
+  if (btnCreateSquadDemo) btnCreateSquadDemo.addEventListener('click', () => handleCreateSquadRoom(true));
+  for (const inputEl of [squadNickInput, squadGroupNameInput]) {
+    if (!inputEl) continue;
+    inputEl.addEventListener('keydown', (e) => {
+      if (e.code === 'Enter') {
+        e.preventDefault();
+        handleCreateSquadRoom(!isFirebaseConfigured(FIREBASE_CONFIG));
+      }
+    });
+  }
+
+  async function performStudentJoin() {
+    if (joinBusy || !foundRoomInfo || !selectedJoinGroupId || !cloud) return;
+    const nick = joinNickInput.value.trim();
+    if (!nick) {
+      setStatus('닉네임을 입력해 주세요.', 'warn');
+      joinNickInput.focus();
+      return;
+    }
+    const isSquad = foundRoomInfo.meta?.roomType === 'squad';
+    joinBusy = true;
+    btnJoinRoom.disabled = true;
+    try {
+      const res = await cloud.joinRoom({
+        roomCode: foundRoomInfo.roomCode,
+        nickname: nick,
+        groupId: selectedJoinGroupId,
+      });
+      if (!res.ok) {
+        setStatus(res.error, 'danger');
+        return;
+      }
+      if (onAttachStore) onAttachStore(cloud);
+      if (res.rejoined) {
+        modal.classList.add('hidden');
+        modalOpen = false;
+        if (showNotice) showNotice('기존 모둠에 다시 연결되었습니다!', 'success');
+        return;
+      }
+      classTabsWrap.classList.add('hidden');
+      panelTeacher.classList.add('hidden');
+      if (panelSquad) panelSquad.classList.add('hidden');
+      panelStudent.classList.add('hidden');
+      panelLobby.classList.remove('hidden');
+      renderLobby(res.room);
+      setStatus(
+        isSquad
+          ? '소규모 모둠 대기실에 입장했어요! 방장이 게임을 시작할 때까지 기다려 주세요.'
+          : '대기실에 입장했어요! 선생님이 시작할 때까지 기다려 주세요.',
+        'ok',
+      );
+    } catch (err) {
+      setStatus(err?.message || '입장 중 오류가 발생했습니다.', 'danger');
+    } finally {
+      joinBusy = false;
+      btnJoinRoom.disabled = !selectedJoinGroupId;
+    }
+  }
+
+  joinCodeInput.addEventListener('input', () => {
+    foundRoomInfo = null;
+    selectedJoinGroupId = null;
+    joinGroupStep.classList.add('hidden');
+  });
+
+  joinCodeInput.addEventListener('keydown', (e) => {
+    if (e.code === 'Enter') {
+      e.preventDefault();
+      btnLookupRoom.click();
+    }
+  });
+
+  joinNickInput.addEventListener('keydown', (e) => {
+    if (e.code === 'Enter') {
+      e.preventDefault();
+      if (foundRoomInfo?.meta?.roomType === 'squad' && selectedJoinGroupId) {
+        performStudentJoin();
+      } else {
+        btnLookupRoom.click();
+      }
+    }
+  });
+
   btnLookupRoom.addEventListener('click', async () => {
     const code = joinCodeInput.value.trim().toUpperCase();
     if (code.length !== 6) {
@@ -905,10 +1163,60 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       const instance = initCloudInstance(useDemo);
       const res = await instance.lookupRoom(code);
       if (!res.ok) {
+        foundRoomInfo = null;
+        selectedJoinGroupId = null;
         setStatus(res.error, 'danger');
         joinGroupStep.classList.add('hidden');
         return;
       }
+
+      if (res.meta?.roomType === 'squad') {
+        const squadGid = Object.keys(res.groups || {}).sort()[0] || 'g1';
+        const squadGroup = res.groups?.[squadGid];
+        const myUid = instance.getRoomSnapshot()?.localUid;
+        const playerIds = Object.keys(squadGroup?.players || {});
+        const othersCount = playerIds.filter((id) => id !== myUid).length;
+        const maxCap = Number(res.meta?.maxPerGroup) || 4;
+        if (!res.rejoin && othersCount >= maxCap) {
+          foundRoomInfo = null;
+          selectedJoinGroupId = null;
+          joinGroupStep.classList.add('hidden');
+          setStatus('이 모둠방은 인원이 가득 찼습니다.', 'danger');
+          return;
+        }
+        foundRoomInfo = res;
+        selectedJoinGroupId = res.rejoin ? res.rejoinGroupId : squadGid;
+        if (res.rejoin && res.rejoinName && !joinNickInput.value.trim()) {
+          joinNickInput.value = res.rejoinName;
+        }
+        if (joinNickInput.value.trim()) {
+          await performStudentJoin();
+          return;
+        }
+        joinGroupGrid.classList.add('hidden');
+        if (joinStepLabel) joinStepLabel.classList.add('hidden');
+        if (joinSquadHint) {
+          joinSquadHint.textContent = `🍳 ${squadGroup?.name || '1모둠'} 소규모 모둠방 (${playerIds.length}/${maxCap}명) — 내 닉네임을 입력하고 바로 입장하세요!`;
+          joinSquadHint.classList.remove('hidden');
+        }
+        joinGroupStep.classList.remove('hidden');
+        btnJoinRoom.disabled = false;
+        btnJoinRoom.textContent = '모둠 대기실 바로 입장';
+        joinNickInput.focus();
+        setStatus(
+          res.rejoin
+            ? '진행 중인 모둠방에 바로 재접속할 수 있어요!'
+            : `'${res.roomCode}' 모둠방 확인! 닉네임을 입력하고 바로 입장하세요.`,
+          'ok',
+        );
+        return;
+      }
+
+      joinGroupGrid.classList.remove('hidden');
+      if (joinStepLabel) joinStepLabel.classList.remove('hidden');
+      if (joinSquadHint) joinSquadHint.classList.add('hidden');
+      btnJoinRoom.textContent = '대기실 입장';
+
       foundRoomInfo = res;
       selectedJoinGroupId = res.rejoin ? res.rejoinGroupId : null;
       if (res.rejoin && res.rejoinName && !joinNickInput.value.trim()) {
@@ -956,48 +1264,10 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     }
   });
 
-  btnJoinRoom.addEventListener('click', async () => {
-    if (joinBusy || !foundRoomInfo || !selectedJoinGroupId || !cloud) return;
-    const nick = joinNickInput.value.trim();
-    if (!nick) {
-      setStatus('닉네임을 입력해 주세요.', 'warn');
-      joinNickInput.focus();
-      return;
-    }
-    joinBusy = true;
-    btnJoinRoom.disabled = true;
-    try {
-      const res = await cloud.joinRoom({
-        roomCode: foundRoomInfo.roomCode,
-        nickname: nick,
-        groupId: selectedJoinGroupId,
-      });
-      if (!res.ok) {
-        setStatus(res.error, 'danger');
-        return;
-      }
-      if (onAttachStore) onAttachStore(cloud);
-      if (res.rejoined) {
-        modal.classList.add('hidden');
-        modalOpen = false;
-        if (showNotice) showNotice('기존 모둠에 다시 연결되었습니다!', 'success');
-        return;
-      }
-      classTabsWrap.classList.add('hidden');
-      panelTeacher.classList.add('hidden');
-      panelStudent.classList.add('hidden');
-      panelLobby.classList.remove('hidden');
-      renderLobby(res.room);
-      setStatus('대기실에 입장했어요! 선생님이 시작할 때까지 기다려 주세요.', 'ok');
-    } catch (err) {
-      setStatus(err?.message || '입장 중 오류가 발생했습니다.', 'danger');
-    } finally {
-      joinBusy = false;
-      btnJoinRoom.disabled = !selectedJoinGroupId;
-    }
-  });
+  btnJoinRoom.addEventListener('click', performStudentJoin);
 
   btnShowQr.addEventListener('click', openQrModal);
+  if (lobbySquadQrCard) lobbySquadQrCard.addEventListener('click', openQrModal);
   btnMonQr.addEventListener('click', openQrModal);
   btnQrClose.addEventListener('click', () => {
     qrModal.classList.add('hidden');
@@ -1017,11 +1287,17 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     roundActionBusy = true;
     btnStartClassGame.disabled = true;
     try {
-      await cloud.startRoomGame();
+      const res = await cloud.startRoomGame();
+      if (!res?.ok) {
+        setStatus(res?.error || '게임을 시작하지 못했습니다.', 'danger');
+        return;
+      }
       modal.classList.add('hidden');
       modalOpen = false;
-      monitorOverlay.classList.remove('hidden');
-      monitorOpen = true;
+      if (cloud.getRoomSnapshot()?.role === 'teacher') {
+        monitorOverlay.classList.remove('hidden');
+        monitorOpen = true;
+      }
     } finally {
       roundActionBusy = false;
       btnStartClassGame.disabled = false;
@@ -1077,6 +1353,12 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       await cloud.leaveRoom();
     }
     cloud = null;
+    foundRoomInfo = null;
+    selectedJoinGroupId = null;
+    renderedInlineQrCode = '';
+    joinGroupStep.classList.add('hidden');
+    if (lobbySquadQrCard) lobbySquadQrCard.classList.add('hidden');
+    if (lobbyBody) lobbyBody.classList.remove('is-squad');
     lastRankSnap = null;
     renderedRankKey = '';
     registeredGroupKeys.clear();
@@ -1098,9 +1380,17 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   }
 
   btnLobbyLeave.addEventListener('click', async () => {
+    const snap = cloud?.getRoomSnapshot();
+    const wasSquad = snap?.roomType === 'squad';
+    const wasHost = Boolean(snap?.isHost);
     await leaveActiveRoom();
-    showTab('teacher');
-    setStatus('학급방에서 나왔습니다.', 'info');
+    if (wasSquad) {
+      showTab(loadSquadRoomAllowed() ? 'squad' : 'student');
+      setStatus(wasHost ? '소규모 모둠방을 종료하고 나왔습니다.' : '소규모 모둠방에서 나왔습니다.', 'info');
+    } else {
+      showTab('teacher');
+      setStatus('학급방에서 나왔습니다.', 'info');
+    }
   });
 
   btnMonLeave.addEventListener('click', async () => {
@@ -1109,6 +1399,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   });
 
   tabTeacher.addEventListener('click', () => showTab('teacher'));
+  if (tabSquad) tabSquad.addEventListener('click', () => showTab('squad'));
   tabStudent.addEventListener('click', () => showTab('student'));
 
   btnClose.addEventListener('click', close);
@@ -1116,8 +1407,12 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   function open(defaultTab = 'teacher') {
     refreshFirebaseBanner();
     populateQuizSets();
+    refreshSquadPanel();
     initQuizUnits().then(() => {
-      if (modalOpen) populateQuizSets();
+      if (modalOpen) {
+        populateQuizSets();
+        refreshSquadPanel();
+      }
     });
     modalOpen = true;
     modal.classList.remove('hidden');
@@ -1125,6 +1420,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     if (snap?.roomCode && snap.meta?.status === 'lobby') {
       classTabsWrap.classList.add('hidden');
       panelTeacher.classList.add('hidden');
+      if (panelSquad) panelSquad.classList.add('hidden');
       panelStudent.classList.add('hidden');
       panelLobby.classList.remove('hidden');
       renderLobby(snap);
@@ -1140,9 +1436,13 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   }
 
   function openJoinWithCode(code) {
+    const cleanCode = String(code || '').trim().toUpperCase().slice(0, 6);
     open('student');
-    joinCodeInput.value = String(code || '').toUpperCase().slice(0, 6);
-    setStatus(`QR/링크로 코드 '${joinCodeInput.value}'가 자동 입력되었습니다. 닉네임 입력 후 방 찾기를 눌러주세요.`, 'info');
+    joinCodeInput.value = cleanCode;
+    setStatus(`QR/링크로 코드 '${cleanCode}'가 자동 입력되었습니다. 닉네임 입력 후 방 찾기를 눌러주세요.`, 'info');
+    if (cleanCode.length === 6 && (isFirebaseConfigured(FIREBASE_CONFIG) || Boolean(demoSharedRoot.data.rooms?.[cleanCode]))) {
+      btnLookupRoom.click();
+    }
   }
 
   function close() {
@@ -1170,6 +1470,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     closeTopmost,
     isModalOpen() { return modalOpen || qrOpen || monitorOpen; },
     leaveActiveRoom,
+    refreshSquadAccess: refreshSquadPanel,
     getActiveCloudStore() { return cloud; },
   };
 }
