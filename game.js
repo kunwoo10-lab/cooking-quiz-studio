@@ -26,6 +26,10 @@ import {
   DEFAULT_PLAYER_ID,
   DIFFICULTY_PRESETS,
   FLOOR_PICKUP_RADIUS,
+  TIME_QUIZ_MAX_USES,
+  TIME_QUIZ_BONUS_SEC,
+  TIME_QUIZ_PENALTY_SEC,
+  getQuizTriggerLabel,
   getComboMultiplier,
   isFeverCombo,
   computeMvpAwards,
@@ -74,6 +78,8 @@ const hudScore = document.getElementById('hud-score');
 const rushPill = document.getElementById('rush-pill');
 const difficultyPill = document.getElementById('difficulty-pill');
 const btnTimeQuiz = document.getElementById('btn-time-quiz');
+const timeQuizUsesBadge = document.getElementById('time-quiz-uses-badge');
+const timeFloatFx = document.getElementById('time-float-fx');
 const rushBanner = document.getElementById('rush-banner');
 const toastBanner = document.getElementById('toast-banner');
 const heldText = document.getElementById('held-text');
@@ -142,11 +148,8 @@ const renderQualityBtns = [
 ];
 const settingsActiveSetDesc = document.getElementById('settings-active-set-desc');
 const btnSettingsAdmin = document.getElementById('btn-settings-admin');
-const quizTriggerBtns = [
-  document.getElementById('quiz-trigger-order'),
-  document.getElementById('quiz-trigger-serve'),
-  document.getElementById('quiz-trigger-both'),
-];
+const settingsQuizTriggerBadge = document.getElementById('settings-quiz-trigger-badge');
+const settingsQuizTriggerDesc = document.getElementById('settings-quiz-trigger-desc');
 const difficultyPresetDesc = document.getElementById('difficulty-preset-desc');
 const presetBtns = [
   document.getElementById('preset-easy'),
@@ -292,6 +295,13 @@ const studio = createQuizStudio({
 admin = createAdminController({
   getCurrentUnitIds() {
     return store.getState()?.activeUnitIds || loadActiveUnitIds();
+  },
+  getCurrentQuizTrigger() {
+    return localStore.getState().settings.quizTrigger;
+  },
+  onChangeQuizTrigger(quizTrigger) {
+    localStore.dispatch({ type: 'UPDATE_SETTINGS', payload: { quizTrigger, adminAuthorized: true } });
+    syncSettingsModal(store.getState());
   },
   onConfirmUnits(unitIds) {
     store.dispatch({ type: 'SET_ACTIVE_UNITS', payload: { unitIds } });
@@ -581,9 +591,7 @@ function syncQuizOverlay(state) {
   // Update reward hint chip dynamically based on mode & retry attempts
   if (aq.attempts === 0 && !solved) {
     if (mode === 'time') {
-      quizRewardBadge.textContent = isCoop
-        ? '정답 시 주문 +15초/+10초 · +30점'
-        : '첫 시도 +20초 (재도전 +12초)';
+      quizRewardBadge.textContent = `1회 기회 · 정답 +${TIME_QUIZ_BONUS_SEC}초 · 오답 -${TIME_QUIZ_PENALTY_SEC}초`;
     } else {
       quizRewardBadge.textContent = !isCoop && state.timeLeft <= 60
         ? '첫 시도 +50점 · 스피드 업 · +5초'
@@ -591,9 +599,7 @@ function syncQuizOverlay(state) {
     }
     quizRewardBadge.classList.remove('hidden');
   } else if (!solved) {
-    quizRewardBadge.textContent = mode === 'time'
-      ? (isCoop ? '재도전 정답 시 주문 +10초 · +15점' : '재도전 정답 시 +12초')
-      : '재도전 중 (정답 맞추기)';
+    quizRewardBadge.textContent = '재도전 중 (정답 맞추기)';
     quizRewardBadge.classList.remove('hidden');
   } else {
     quizRewardBadge.classList.add('hidden');
@@ -616,27 +622,35 @@ function syncQuizOverlay(state) {
   }
 
   if (solved) {
+    const isTimeFail = mode === 'time' && Boolean(aq.failed);
     quizFeedback.classList.remove('hidden', 'ok', 'fail');
-    quizFeedback.classList.add('ok');
-    if (mode === 'time') {
-      const gained = Number(aq.earnedTimeBonus) || (firstTryCorrect ? (isCoop ? 15 : 20) : (isCoop ? 10 : 12));
-      quizResultTitle.textContent = firstTryCorrect
-        ? (isCoop ? `첫 시도 정답! 주문 시간 +${gained}초 · +30점!` : `첫 시도 정답! 시간 +${gained}초 연장!`)
-        : (isCoop ? `정답! 주문 시간 +${gained}초 · +15점!` : `정답! 시간 +${gained}초 연장!`);
+    quizFeedback.classList.add(isTimeFail ? 'fail' : 'ok');
+    if (isTimeFail) {
+      quizResultTitle.textContent = `오답! 남은 시간 -${TIME_QUIZ_PENALTY_SEC}초`;
+    } else if (mode === 'time') {
+      quizResultTitle.textContent = `정답! 시간 +${TIME_QUIZ_BONUS_SEC}초 연장 · 스피드 업 7초!`;
     } else {
       quizResultTitle.textContent = firstTryCorrect
         ? '첫 시도 정답! +50점 · 스피드 업 7초!'
         : '정답이에요!';
     }
-    quizExplanation.textContent = quiz.explanation || '잘 맞혔어요! 다음 요리를 이어가 보세요.';
+    quizExplanation.textContent = quiz.explanation || (isTimeFail
+      ? '아쉬워요! 해설을 확인하고 주방으로 돌아가세요.'
+      : '잘 맞혔어요! 다음 요리를 이어가 보세요.');
     const extraTimeNote = aq.earnedTimeBonus > 0 && mode !== 'time'
       ? ` · 시간 +${aq.earnedTimeBonus}초!`
       : '';
     const baseNote = aq.servedSummary
       || (aq.spawnedOrderName ? `새 주문 추가: ${aq.spawnedOrderName}` : '');
-    quizSpawnedNote.textContent = mode === 'time'
-      ? (isCoop ? `모둠 주문 제한시간 +${Number(aq.earnedTimeBonus) || (firstTryCorrect ? 15 : 10)}초 연장` : `라운드 남은 시간 +${Number(aq.earnedTimeBonus) || (firstTryCorrect ? 20 : 12)}초 연장`)
-      : `${baseNote}${extraTimeNote}`;
+    if (isTimeFail) {
+      quizSpawnedNote.textContent = aq.feedbackMessage || `오답 패널티 -${TIME_QUIZ_PENALTY_SEC}초 적용`;
+    } else if (mode === 'time') {
+      quizSpawnedNote.textContent = isCoop
+        ? `모둠 남은 시간 & 주문 시간 +${TIME_QUIZ_BONUS_SEC}초 연장`
+        : `라운드 남은 시간 +${TIME_QUIZ_BONUS_SEC}초 연장`;
+    } else {
+      quizSpawnedNote.textContent = `${baseNote}${extraTimeNote}`;
+    }
   } else {
     quizFeedback.classList.add('hidden');
   }
@@ -739,9 +753,12 @@ function syncSettingsModal(state) {
   updatePerfReadout();
 
   const isCoop = store.getMeta?.().adapter === 'cloudStore';
-  for (const btn of quizTriggerBtns) {
-    btn.classList.toggle('active', btn.dataset.trigger === s.quizTrigger);
-    btn.disabled = isCoop;
+  const triggerLabel = getQuizTriggerLabel(s.quizTrigger);
+  if (settingsQuizTriggerBadge) {
+    settingsQuizTriggerBadge.textContent = triggerLabel;
+  }
+  if (settingsQuizTriggerDesc) {
+    settingsQuizTriggerDesc.textContent = `현재: ${triggerLabel}${isCoop ? ' · 학급방 설정 적용 중' : ' (관리자 인증 후 변경 가능)'}`;
   }
   for (const btn of presetBtns) {
     btn.classList.toggle('active', btn.dataset.preset === s.difficultyPreset);
@@ -1018,6 +1035,34 @@ function syncGameOver(state) {
   }
 }
 
+let timeFloatTimer = null;
+function formatCooldown(seconds) {
+  const total = Math.max(0, Math.ceil(Number(seconds) || 0));
+  const m = Math.floor(total / 60);
+  const ss = String(total % 60).padStart(2, '0');
+  return `${m}:${ss}`;
+}
+
+function triggerTimeFloat(delta) {
+  if (!timeFloatFx || !delta) return;
+  const n = Math.round(Number(delta));
+  if (!n) return;
+  if (timeFloatTimer) {
+    clearTimeout(timeFloatTimer);
+    timeFloatTimer = null;
+  }
+  const isBonus = n > 0;
+  timeFloatFx.textContent = isBonus ? `+${n}초!` : `${n}초`;
+  timeFloatFx.classList.remove('hidden', 'is-bonus', 'is-penalty');
+  void timeFloatFx.offsetWidth;
+  timeFloatFx.classList.add(isBonus ? 'is-bonus' : 'is-penalty');
+  timeFloatTimer = setTimeout(() => {
+    timeFloatTimer = null;
+    timeFloatFx.classList.add('hidden');
+    timeFloatFx.classList.remove('is-bonus', 'is-penalty');
+  }, 1200);
+}
+
 function syncHud(state) {
   if (state.phase !== lastSyncedPhase) {
     if (lastSyncedPhase === 'playing' && state.phase !== 'playing') {
@@ -1038,28 +1083,40 @@ function syncHud(state) {
     hudTimer.classList.remove('timer-bonus-flash', 'timer-penalty-flash');
     void hudTimer.offsetWidth;
     hudTimer.classList.add(isBonus ? 'timer-bonus-flash' : 'timer-penalty-flash');
+    triggerTimeFloat(state.timeDeltaFx.delta);
   }
   hudScore.textContent = state.score.toLocaleString();
   statusPill.classList.toggle('rush-active', state.isRushTime && state.phase === 'playing');
   rushPill.classList.toggle('hidden', !(state.isRushTime && state.phase === 'playing'));
   rushBanner.classList.toggle('hidden', !(state.rushBannerTimer > 0 && state.phase === 'playing'));
 
-  const isCoop = store.getMeta?.().adapter === 'cloudStore';
   if (difficultyPill) {
     const lv = Math.max(1, Math.min(4, Number(state.difficultyLevel) || 1));
     difficultyPill.textContent = state.difficultyLabel || 'Lv.1 영업 시작';
     difficultyPill.className = `diff-lv-${lv}`;
   }
+  const maxUses = Number(state.timeQuizMaxUses) || TIME_QUIZ_MAX_USES;
+  const used = Math.max(0, Math.min(maxUses, Number(state.timeQuizUsed) || 0));
+  const remUses = Math.max(0, maxUses - used);
+  if (timeQuizUsesBadge) {
+    timeQuizUsesBadge.textContent = `${remUses}/${maxUses}`;
+    timeQuizUsesBadge.classList.toggle('exhausted', remUses <= 0);
+  }
   if (btnTimeQuiz) {
     const tqCd = Number(state.timeQuizCooldown) || 0;
-    if (tqCd > 0) {
-      btnTimeQuiz.textContent = `⏱️ ${Math.ceil(tqCd)}s`;
-      btnTimeQuiz.classList.add('on-cooldown');
+    if (remUses <= 0) {
+      btnTimeQuiz.textContent = '⏱️ 횟수 소진';
+      btnTimeQuiz.classList.add('on-cooldown', 'exhausted');
       btnTimeQuiz.classList.remove('time-quiz-urgent');
       btnTimeQuiz.setAttribute('aria-disabled', 'true');
+    } else if (tqCd > 0) {
+      btnTimeQuiz.textContent = `⏱️ ${formatCooldown(tqCd)}`;
+      btnTimeQuiz.classList.add('on-cooldown');
+      btnTimeQuiz.classList.remove('exhausted', 'time-quiz-urgent');
+      btnTimeQuiz.setAttribute('aria-disabled', 'true');
     } else {
-      btnTimeQuiz.textContent = isCoop ? '⏱️ 주문 +15초' : '⏱️ 퀴즈 +20초';
-      btnTimeQuiz.classList.remove('on-cooldown');
+      btnTimeQuiz.textContent = `⏱️ 퀴즈 +${TIME_QUIZ_BONUS_SEC}초`;
+      btnTimeQuiz.classList.remove('on-cooldown', 'exhausted');
       btnTimeQuiz.classList.toggle('time-quiz-urgent', state.phase === 'playing' && state.timeLeft <= 60);
       btnTimeQuiz.setAttribute('aria-disabled', 'false');
     }
@@ -1339,12 +1396,6 @@ for (const btn of renderQualityBtns) {
       initRenderer('3d', quality);
     }
     syncSettingsModal(store.getState());
-  });
-}
-
-for (const btn of quizTriggerBtns) {
-  btn.addEventListener('click', () => {
-    store.dispatch({ type: 'UPDATE_SETTINGS', payload: { quizTrigger: btn.dataset.trigger } });
   });
 }
 

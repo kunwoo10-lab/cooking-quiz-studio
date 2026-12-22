@@ -131,12 +131,20 @@ export const MAX_FLOOR_ITEMS = 16;
 export const BURNT_FIRE_DELAY = 6.0;
 export const EXTINGUISH_DURATION = 1.0;
 
-export const TIME_QUIZ_COOLDOWN = 20.0;
-export const TIME_QUIZ_BONUS_FIRST = 20;
-export const TIME_QUIZ_BONUS_RETRY = 12;
+export const TIME_QUIZ_COOLDOWN = 120.0;
+export const TIME_QUIZ_MAX_USES = 3;
+export const TIME_QUIZ_BONUS_SEC = 30;
+export const TIME_QUIZ_PENALTY_SEC = 10;
+export const TIME_QUIZ_MIN_REMAINING = 5;
+export const TIME_QUIZ_BONUS_FIRST = TIME_QUIZ_BONUS_SEC;
+export const TIME_QUIZ_BONUS_RETRY = TIME_QUIZ_BONUS_SEC;
 export const LOW_TIME_THRESHOLD = 60;
 export const LOW_TIME_QUIZ_BONUS = 5;
-export const MAX_ROUND_TIME = ROUND_DURATION + 30;
+export const MAX_ROUND_TIME = ROUND_DURATION + TIME_QUIZ_BONUS_SEC * TIME_QUIZ_MAX_USES;
+export const QUIZ_TRIGGER_LABELS = { serve: '서빙 제출', order: '주문 받기', both: '둘 다' };
+export function getQuizTriggerLabel(trigger) {
+  return QUIZ_TRIGGER_LABELS[trigger] || QUIZ_TRIGGER_LABELS.serve;
+}
 
 export const DIFFICULTY_STAGES = [
   { level: 1, label: 'Lv.1 영업 시작', orderTimeScale: 1.0, autoOrderInterval: 22, burnGraceScale: 1.0, expireScorePenalty: 40, expireTimePenalty: 6 },
@@ -399,6 +407,7 @@ export const DIFFICULTY_PRESETS = {
 };
 
 const SETTINGS_KEY = 'cqs_settings_v1';
+export const QUIZ_TRIGGER_MIGRATION_KEY = 'cqs_quiz_trigger_serve_v1';
 const HIGH_SCORE_KEY = 'cqs_highscore_v1';
 
 const DEFAULT_SETTINGS = {
@@ -407,7 +416,7 @@ const DEFAULT_SETTINGS = {
   bgmVolume: 0.45,
   showLabels: true,
   touchMode: 'auto', // 'auto' | 'always' | 'hidden'
-  quizTrigger: 'order', // 'order' | 'serve' | 'both'
+  quizTrigger: 'serve', // 'order' | 'serve' | 'both'
   difficultyPreset: 'normal', // 'easy' | 'normal' | 'hard' | 'custom'
   chopTaps: DIFFICULTY_PRESETS.normal.chopTaps,
   cookTime: DIFFICULTY_PRESETS.normal.cookTime,
@@ -487,8 +496,18 @@ function sanitizeSettings(raw = {}) {
 }
 
 function loadSettings() {
-  const saved = safeReadStorage(SETTINGS_KEY, {});
-  return sanitizeSettings(saved);
+  const saved = safeReadStorage(SETTINGS_KEY, null);
+  const migrated = safeReadStorage(QUIZ_TRIGGER_MIGRATION_KEY, false) === true;
+  if (!migrated) {
+    const next = sanitizeSettings({
+      ...(saved && typeof saved === 'object' ? saved : {}),
+      quizTrigger: 'serve',
+    });
+    safeWriteStorage(SETTINGS_KEY, next);
+    safeWriteStorage(QUIZ_TRIGGER_MIGRATION_KEY, true);
+    return next;
+  }
+  return sanitizeSettings(saved && typeof saved === 'object' ? saved : {});
 }
 
 function loadHighScore() {
@@ -579,6 +598,9 @@ function createFreshWorld(settings, highScore, activeUnitIds = DEFAULT_ACTIVE_UN
     difficultyLevel: 1,
     difficultyLabel: DIFFICULTY_STAGES[0].label,
     timeQuizCooldown: 0,
+    timeQuizUsed: 0,
+    timeQuizMaxUses: TIME_QUIZ_MAX_USES,
+    groupTimeOffsetSec: 0,
     timeDeltaFx: null, // { delta, seq }
     score: 0,
     highScore,
@@ -1785,8 +1807,17 @@ export function createLocalStore(options = {}) {
 
       case 'OPEN_TIME_QUIZ': {
         if (state.phase !== 'playing' || state.paused || state.activeQuiz) break;
-        if (state.timeQuizCooldown > 0) {
-          showToast(`시간 연장 퀴즈 준비 중 (${Math.ceil(state.timeQuizCooldown)}초)`, 'warn', 1.6);
+        if ((state.timeQuizUsed || 0) >= TIME_QUIZ_MAX_USES) {
+          showToast('시간 연장 퀴즈는 한 판당 최대 3회까지 사용할 수 있어요!', 'warn', 2.0);
+          emit({ type: 'hint' });
+          notify();
+          break;
+        }
+        if ((state.timeQuizCooldown || 0) > 0) {
+          const totalCd = Math.ceil(state.timeQuizCooldown);
+          const m = Math.floor(totalCd / 60);
+          const ss = String(totalCd % 60).padStart(2, '0');
+          showToast(`시간 연장 퀴즈 쿨타임 중 (${m}:${ss})`, 'warn', 1.8);
           emit({ type: 'hint' });
           notify();
           break;
@@ -1800,6 +1831,7 @@ export function createLocalStore(options = {}) {
           attempts: 0,
           wrongIndices: [],
           solved: false,
+          failed: false,
           firstTryCorrect: false,
           feedbackMessage: '',
           spawnedOrderName: '',
@@ -1841,6 +1873,7 @@ export function createLocalStore(options = {}) {
           attempts: 0,
           wrongIndices: [],
           solved: false,
+          failed: false,
           firstTryCorrect: false,
           feedbackMessage: '',
           spawnedOrderName: '',
@@ -1859,6 +1892,80 @@ export function createLocalStore(options = {}) {
         const choiceIdx = Number(payload.choiceIndex);
         if (!Number.isInteger(choiceIdx) || choiceIdx < 0 || choiceIdx > 3) break;
         if (aq.wrongIndices.includes(choiceIdx)) break;
+
+        // Time-extension quiz: single attempt, instant judgment (+30s / -10s with 5s floor)
+        if (aq.mode === 'time') {
+          const targetPlayer = state.players[actorId] || state.players[DEFAULT_PLAYER_ID];
+          const isCorrect = choiceIdx === aq.quiz.answerIndex;
+          state.timeQuizUsed = Math.min(TIME_QUIZ_MAX_USES, (Number(state.timeQuizUsed) || 0) + 1);
+          state.timeQuizCooldown = TIME_QUIZ_COOLDOWN;
+          state.quizStats.asked += 1;
+
+          if (isCorrect) {
+            aq.solved = true;
+            aq.failed = false;
+            aq.firstTryCorrect = true;
+            state.quizStats.correct += 1;
+            state.quizStats.firstTryCorrect += 1;
+            if (targetPlayer?.stats) {
+              targetPlayer.stats.quizCorrect = (Number(targetPlayer.stats.quizCorrect) || 0) + 1;
+            }
+            if (targetPlayer) {
+              targetPlayer.speedBuffTimer = QUIZ_SPEED_BUFF_DURATION;
+              aq.grantedSpeedBuff = true;
+            }
+            state.timeLeft = Math.min(MAX_ROUND_TIME, state.timeLeft + TIME_QUIZ_BONUS_SEC);
+            state.isRushTime = state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0;
+            if (state.timeLeft > RUSH_THRESHOLD) rushAnnounced = false;
+            timeDeltaSeq += 1;
+            state.timeDeltaFx = { delta: TIME_QUIZ_BONUS_SEC, seq: timeDeltaSeq };
+            aq.earnedTimeBonus = TIME_QUIZ_BONUS_SEC;
+            aq.feedbackMessage = `정답! 남은 시간 +${TIME_QUIZ_BONUS_SEC}초 연장 · 스피드 업 ${QUIZ_SPEED_BUFF_DURATION}초!`;
+            emit({
+              type: 'time_bonus',
+              delta: TIME_QUIZ_BONUS_SEC,
+              x: targetPlayer?.x,
+              y: targetPlayer?.y,
+              text: `+${TIME_QUIZ_BONUS_SEC}초!`,
+              color: '#1F8A4D',
+            });
+            emit({ type: 'quiz_ok', firstTry: true });
+          } else {
+            aq.attempts = 1;
+            aq.wrongIndices.push(choiceIdx);
+            aq.solved = true;
+            aq.failed = true;
+            aq.firstTryCorrect = false;
+            state.quizStats.wrongAttempts += 1;
+            const prevLeft = state.timeLeft;
+            const nextLeft = prevLeft <= TIME_QUIZ_MIN_REMAINING
+              ? prevLeft
+              : Math.max(TIME_QUIZ_MIN_REMAINING, prevLeft - TIME_QUIZ_PENALTY_SEC);
+            state.timeLeft = nextLeft;
+            state.isRushTime = state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0;
+            if (state.isRushTime && !rushAnnounced) {
+              rushAnnounced = true;
+              state.rushBannerTimer = 3.2;
+              emit({ type: 'rush' });
+            }
+            timeDeltaSeq += 1;
+            state.timeDeltaFx = { delta: -TIME_QUIZ_PENALTY_SEC, seq: timeDeltaSeq };
+            aq.earnedTimeBonus = -TIME_QUIZ_PENALTY_SEC;
+            aq.feedbackMessage = (prevLeft - nextLeft) < TIME_QUIZ_PENALTY_SEC
+              ? `아쉬워요! 남은 시간 -${TIME_QUIZ_PENALTY_SEC}초 (최소 ${TIME_QUIZ_MIN_REMAINING}초 유지)`
+              : `아쉬워요! 남은 시간 -${TIME_QUIZ_PENALTY_SEC}초 패널티`;
+            emit({
+              type: 'time_penalty',
+              delta: -TIME_QUIZ_PENALTY_SEC,
+              x: targetPlayer?.x,
+              y: targetPlayer?.y,
+              text: `-${TIME_QUIZ_PENALTY_SEC}초`,
+              color: '#E03131',
+            });
+          }
+          notify();
+          break;
+        }
 
         if (choiceIdx !== aq.quiz.answerIndex) {
           aq.attempts += 1;
@@ -1882,26 +1989,14 @@ export function createLocalStore(options = {}) {
         }
         if (aq.firstTryCorrect) {
           state.quizStats.firstTryCorrect += 1;
-          aq.earnedBonusScore = aq.mode === 'time' ? 0 : QUIZ_BONUS_SCORE;
+          aq.earnedBonusScore = QUIZ_BONUS_SCORE;
           if (targetPlayer) {
             targetPlayer.speedBuffTimer = QUIZ_SPEED_BUFF_DURATION;
             aq.grantedSpeedBuff = true;
           }
         }
 
-        if (aq.mode === 'time') {
-          const addSec = aq.firstTryCorrect ? TIME_QUIZ_BONUS_FIRST : TIME_QUIZ_BONUS_RETRY;
-          state.timeLeft = Math.min(MAX_ROUND_TIME, state.timeLeft + addSec);
-          state.isRushTime = state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0;
-          state.timeQuizCooldown = TIME_QUIZ_COOLDOWN;
-          timeDeltaSeq += 1;
-          state.timeDeltaFx = { delta: addSec, seq: timeDeltaSeq };
-          aq.earnedTimeBonus = addSec;
-          aq.feedbackMessage = aq.firstTryCorrect
-            ? `첫 시도 정답! ⏱️+${addSec}초 연장 · 스피드 업 ${QUIZ_SPEED_BUFF_DURATION}초!`
-            : `정답이에요! ⏱️+${addSec}초 연장되었습니다.`;
-          emit({ type: 'time_bonus', delta: addSec, text: `+${addSec}초!` });
-        } else if (aq.mode === 'order') {
+        if (aq.mode === 'order') {
           if (aq.firstTryCorrect) {
             state.score += QUIZ_BONUS_SCORE;
             const order = spawnOrder({
@@ -1992,8 +2087,9 @@ export function createLocalStore(options = {}) {
         if (['auto', 'always', 'hidden'].includes(payload.touchMode)) {
           next.touchMode = payload.touchMode;
         }
-        if (['order', 'serve', 'both'].includes(payload.quizTrigger)) {
+        if (payload.adminAuthorized === true && ['order', 'serve', 'both'].includes(payload.quizTrigger)) {
           next.quizTrigger = payload.quizTrigger;
+          if (persist) safeWriteStorage(QUIZ_TRIGGER_MIGRATION_KEY, true);
         }
         if (['3d', '2d'].includes(payload.renderMode)) {
           next.renderMode = payload.renderMode;
@@ -2573,6 +2669,8 @@ function buildInitialGroupState(groupId, groupName, existingPlayers = null, sett
     expiredCount: 0,
     burntCount: 0,
     washedCount: 0,
+    timeQuizUsed: 0,
+    groupTimeOffsetSec: 0,
     nextOrderUid: 3,
     autoOrderAt: now + AUTO_ORDER_INTERVAL * 1000,
     orders: [order1, order2],
@@ -2633,6 +2731,8 @@ function normalizeGroupForTx(rawGroup) {
     expiredCount: Number(g.expiredCount) || 0,
     burntCount: Number(g.burntCount) || 0,
     washedCount: Number(g.washedCount) || 0,
+    timeQuizUsed: Math.max(0, Math.min(TIME_QUIZ_MAX_USES, Math.floor(Number(g.timeQuizUsed) || 0))),
+    groupTimeOffsetSec: Number.isFinite(Number(g.groupTimeOffsetSec)) ? Number(g.groupTimeOffsetSec) : 0,
     nextOrderUid: Number(g.nextOrderUid) || 1,
     autoOrderAt: Number(g.autoOrderAt) || 0,
     orders,
@@ -2910,6 +3010,7 @@ export function createCloudStore(options = {}) {
   let statsFlushTimer = 0;
   let lastRushEmitted = false;
   let lastGameOverEmitted = false;
+  let timeDeltaSeq = 0;
   let closedEmitted = false;
   let autoEndSentStartAt = 0;
 
@@ -3041,10 +3142,12 @@ export function createCloudStore(options = {}) {
     const startAt = Number(roomMeta?.startAt) || 0;
     const endAt = Number(roomMeta?.endAt) || 0;
     const countdownMs = roomMeta?.status === 'playing' && startAt > now ? startAt - now : 0;
+    const groupOffsetMs = myGroupId ? (Number(roomGroups?.[myGroupId]?.groupTimeOffsetSec) || 0) * 1000 : 0;
+    const effectiveEndAt = endAt > 0 ? endAt + groupOffsetMs : 0;
     const timeLeftSec = roomMeta?.status === 'finished'
       ? 0
-      : (roomMeta?.status === 'playing' && endAt > 0
-        ? Math.max(0, (endAt - Math.max(now, startAt)) / 1000)
+      : (roomMeta?.status === 'playing' && effectiveEndAt > 0
+        ? Math.max(0, (effectiveEndAt - Math.max(now, startAt)) / 1000)
         : Number(roomMeta?.durationSec) || ROUND_DURATION);
 
     return {
@@ -3089,9 +3192,19 @@ export function createCloudStore(options = {}) {
     state.expiredCount = norm.expiredCount;
     state.burntCount = norm.burntCount;
     state.washedCount = norm.washedCount;
+    state.timeQuizUsed = norm.timeQuizUsed;
+    state.timeQuizMaxUses = TIME_QUIZ_MAX_USES;
+    state.groupTimeOffsetSec = norm.groupTimeOffsetSec;
 
     // Merge remote players cleanly while keeping local player position smooth
     const now = serverNow();
+    if (roomMeta?.status === 'playing' && Number(roomMeta.endAt) > 0) {
+      const startAt = Number(roomMeta.startAt) || 0;
+      const effectiveEndAt = Number(roomMeta.endAt) + state.groupTimeOffsetSec * 1000;
+      state.timeLeft = Math.max(0, (effectiveEndAt - Math.max(now, startAt)) / 1000);
+      state.isRushTime = state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0;
+      if (state.timeLeft > RUSH_THRESHOLD) lastRushEmitted = false;
+    }
     const nextPlayers = {};
     const existing = state.players || {};
     for (const [uid, p] of Object.entries(norm.players)) {
@@ -3186,7 +3299,16 @@ export function createCloudStore(options = {}) {
       const evtAgeMs = Math.abs(now - (Number(norm.lastEvent.at) || 0));
       if (evtAgeMs <= 4000) {
         const evt = norm.lastEvent;
-        emit(evt);
+        if (evt.type === 'time_bonus' || evt.type === 'time_penalty') {
+          if (evt.actorId !== localUid) {
+            timeDeltaSeq += 1;
+            const dVal = Number(evt.delta) || (evt.type === 'time_bonus' ? TIME_QUIZ_BONUS_SEC : -TIME_QUIZ_PENALTY_SEC);
+            state.timeDeltaFx = { delta: dVal, seq: timeDeltaSeq };
+            emit(evt);
+          }
+        } else {
+          emit(evt);
+        }
         if (evt.type === 'fire_start') {
           state.toast = { text: '🔥 화덕에 불이 났어요! 🧯 소화기로 불을 꺼주세요!', tone: 'danger', timer: 3.0 };
         } else if (evt.type === 'fire_extinguished') {
@@ -3239,8 +3361,13 @@ export function createCloudStore(options = {}) {
         state.paused = false;
         state.isRushTime = false;
         state.activeQuiz = null;
-        state.timeLeft = Number(roomMeta.durationSec) || ROUND_DURATION;
+        const endAtMs = Number(roomMeta.endAt) || 0;
+        const offsetMs = isNewRound ? 0 : (Number(state.groupTimeOffsetSec) || 0) * 1000;
+        state.timeLeft = endAtMs > 0
+          ? Math.max(0, (endAtMs + offsetMs - Math.max(serverNow(), roundStart)) / 1000)
+          : (Number(roomMeta.durationSec) || ROUND_DURATION);
         state.timeQuizCooldown = 0;
+        state.timeQuizMaxUses = TIME_QUIZ_MAX_USES;
         state.difficultyLevel = 1;
         state.difficultyLabel = DIFFICULTY_STAGES[0].label;
         state.quizStats = { asked: 0, correct: 0, firstTryCorrect: 0, wrongAttempts: 0 };
@@ -3248,6 +3375,8 @@ export function createCloudStore(options = {}) {
         state.washedCount = 0;
         if (isNewRound) {
           activeRoundStartAt = roundStart;
+          state.timeQuizUsed = 0;
+          state.groupTimeOffsetSec = 0;
           state.combo = 0;
           state.isFever = false;
           lastSyncedBonkCount = 0;
@@ -3315,6 +3444,9 @@ export function createCloudStore(options = {}) {
       lastSyncedBonkCount = 0;
       localRoundStats = makeEmptyActionStats();
       state.localPlayerStats = makeEmptyActionStats();
+      state.timeQuizCooldown = 0;
+      state.timeQuizUsed = 0;
+      state.groupTimeOffsetSec = 0;
       state.combo = 0;
       state.isFever = false;
       state.isRushTime = false;
@@ -3918,26 +4050,70 @@ export function createCloudStore(options = {}) {
     return res.committed ? created : null;
   }
 
-  async function commitGroupTimeQuizBonus(addSec, bonusScore) {
-    if (!roomCode || !myGroupId) return { ok: false };
+  async function commitGroupTimeQuizResult(isCorrect) {
+    if (!roomCode || !myGroupId) return { ok: false, limitReached: false };
+    let limitReached = false;
     const res = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+      limitReached = false;
       const group = normalizeGroupForTx(raw);
-      for (const rem of group.orders) {
-        rem.timeLeft = Math.min(rem.timeLimit + 15, rem.timeLeft + addSec);
+      if (group.timeQuizUsed >= TIME_QUIZ_MAX_USES) {
+        limitReached = true;
+        return undefined;
       }
-      group.score += bonusScore;
       const now = serverNow();
-      group.lastEvent = {
-        id: `${now}-tq-${Math.random().toString(36).slice(2, 6)}`,
-        at: now,
-        type: 'time_bonus',
-        delta: addSec,
-        text: `주문 +${addSec}초`,
-        color: '#2A87C4',
-      };
+      const startAt = Number(roomMeta?.startAt) || 0;
+      const baseEndAt = Number(roomMeta?.endAt) || 0;
+      const baseDur = Number(roomMeta?.durationSec) || ROUND_DURATION;
+      const maxAllowed = baseDur + TIME_QUIZ_BONUS_SEC * TIME_QUIZ_MAX_USES;
+      const curOffset = Number(group.groupTimeOffsetSec) || 0;
+      const curRem = baseEndAt > 0
+        ? Math.max(0, (baseEndAt + curOffset * 1000 - Math.max(now, startAt)) / 1000)
+        : baseDur;
+
+      group.timeQuizUsed += 1;
+      const pl = group.players[localUid];
+      if (isCorrect) {
+        const nextRem = Math.min(maxAllowed, curRem + TIME_QUIZ_BONUS_SEC);
+        group.groupTimeOffsetSec = Number((curOffset + (nextRem - curRem)).toFixed(3));
+        for (const rem of group.orders) {
+          rem.timeLeft = Math.min(rem.timeLimit + TIME_QUIZ_BONUS_SEC, rem.timeLeft + TIME_QUIZ_BONUS_SEC);
+        }
+        group.lastEvent = {
+          id: `${now}-tq-${Math.random().toString(36).slice(2, 6)}`,
+          at: now,
+          actorId: localUid,
+          type: 'time_bonus',
+          delta: TIME_QUIZ_BONUS_SEC,
+          x: pl?.x,
+          y: pl?.y,
+          text: `+${TIME_QUIZ_BONUS_SEC}초!`,
+          color: '#1F8A4D',
+        };
+      } else {
+        const nextRem = curRem <= TIME_QUIZ_MIN_REMAINING
+          ? curRem
+          : Math.max(TIME_QUIZ_MIN_REMAINING, curRem - TIME_QUIZ_PENALTY_SEC);
+        group.groupTimeOffsetSec = Number((curOffset + (nextRem - curRem)).toFixed(3));
+        for (const rem of group.orders) {
+          rem.timeLeft = rem.timeLeft <= TIME_QUIZ_MIN_REMAINING
+            ? rem.timeLeft
+            : Math.max(TIME_QUIZ_MIN_REMAINING, rem.timeLeft - TIME_QUIZ_PENALTY_SEC);
+        }
+        group.lastEvent = {
+          id: `${now}-tqp-${Math.random().toString(36).slice(2, 6)}`,
+          at: now,
+          actorId: localUid,
+          type: 'time_penalty',
+          delta: -TIME_QUIZ_PENALTY_SEC,
+          x: pl?.x,
+          y: pl?.y,
+          text: `-${TIME_QUIZ_PENALTY_SEC}초`,
+          color: '#E03131',
+        };
+      }
       return group;
     });
-    return { ok: Boolean(res.committed) };
+    return { ok: Boolean(res.committed), limitReached };
   }
 
   async function commitGroupServeWithQuiz(ps, extraBonus) {
@@ -4026,9 +4202,10 @@ export function createCloudStore(options = {}) {
       let changed = true;
 
       const endAt = Number(roomMeta.endAt) || 0;
+      const effectiveEndAt = endAt > 0 ? endAt + (Number(group.groupTimeOffsetSec) || 0) * 1000 : 0;
       const startAt = Number(roomMeta.startAt) || 0;
       const elapsedSec = startAt > 0 ? Math.max(0, (now - startAt) / 1000) : 0;
-      const isRush = endAt > 0 && (endAt - now) / 1000 <= RUSH_THRESHOLD;
+      const isRush = effectiveEndAt > 0 && (effectiveEndAt - now) / 1000 <= RUSH_THRESHOLD;
       const diff = getDifficultySpec(elapsedSec, isRush);
 
       // Stove cook/burn/fire (never spreads to adjacent tiles)
@@ -4523,8 +4700,17 @@ export function createCloudStore(options = {}) {
       case 'OPEN_TIME_QUIZ': {
         if (state.phase !== 'playing' || state.paused || state.activeQuiz) break;
         if (serverNow() < (Number(roomMeta?.startAt) || 0)) break;
+        if ((state.timeQuizUsed || 0) >= TIME_QUIZ_MAX_USES) {
+          showToast('시간 연장 퀴즈는 한 판당 최대 3회까지 사용할 수 있어요!', 'warn', 2.0);
+          emit({ type: 'hint' });
+          notify();
+          break;
+        }
         if ((state.timeQuizCooldown || 0) > 0) {
-          showToast(`시간 연장 퀴즈 준비 중 (${Math.ceil(state.timeQuizCooldown)}초)`, 'warn', 1.6);
+          const totalCd = Math.ceil(state.timeQuizCooldown);
+          const m = Math.floor(totalCd / 60);
+          const ss = String(totalCd % 60).padStart(2, '0');
+          showToast(`시간 연장 퀴즈 쿨타임 중 (${m}:${ss})`, 'warn', 1.8);
           emit({ type: 'hint' });
           notify();
           break;
@@ -4545,6 +4731,7 @@ export function createCloudStore(options = {}) {
           attempts: 0,
           wrongIndices: [],
           solved: false,
+          failed: false,
           firstTryCorrect: false,
           feedbackMessage: '',
           spawnedOrderName: '',
@@ -4585,6 +4772,7 @@ export function createCloudStore(options = {}) {
           attempts: 0,
           wrongIndices: [],
           solved: false,
+          failed: false,
           firstTryCorrect: false,
           feedbackMessage: '',
           spawnedOrderName: '',
@@ -4602,6 +4790,72 @@ export function createCloudStore(options = {}) {
         if (!aq || aq.solved) break;
         const idx = Number(payload.choiceIndex);
         if (!Number.isInteger(idx) || idx < 0 || idx > 3 || aq.wrongIndices.includes(idx)) break;
+
+        // Time-extension quiz: single attempt, instant judgment synced strictly via groups/$groupId
+        if (aq.mode === 'time') {
+          const isCorrect = idx === aq.quiz.answerIndex;
+          const pl = state.players[localUid];
+          aq.solved = true;
+          aq.failed = !isCorrect;
+          aq.firstTryCorrect = isCorrect;
+          if (!isCorrect) {
+            aq.attempts = 1;
+            aq.wrongIndices.push(idx);
+          }
+          state.timeQuizCooldown = TIME_QUIZ_COOLDOWN;
+          state.timeQuizUsed = Math.min(TIME_QUIZ_MAX_USES, (Number(state.timeQuizUsed) || 0) + 1);
+          state.quizStats.asked += 1;
+
+          if (isCorrect) {
+            state.quizStats.correct += 1;
+            state.quizStats.firstTryCorrect += 1;
+            bumpLocalRoundStat('quizCorrect', 1);
+            recordQuizStat({ asked: 1, correct: 1, firstTry: 1 }).catch(() => {});
+            if (pl) {
+              pl.speedBuffTimer = QUIZ_SPEED_BUFF_DURATION;
+              aq.grantedSpeedBuff = true;
+            }
+            timeDeltaSeq += 1;
+            state.timeDeltaFx = { delta: TIME_QUIZ_BONUS_SEC, seq: timeDeltaSeq };
+            aq.earnedTimeBonus = TIME_QUIZ_BONUS_SEC;
+            aq.feedbackMessage = `정답! 모둠 시간 & 주문 +${TIME_QUIZ_BONUS_SEC}초 · 스피드 업 ${QUIZ_SPEED_BUFF_DURATION}초!`;
+            emit({
+              type: 'time_bonus',
+              delta: TIME_QUIZ_BONUS_SEC,
+              x: pl?.x,
+              y: pl?.y,
+              text: `+${TIME_QUIZ_BONUS_SEC}초!`,
+              color: '#1F8A4D',
+            });
+            emit({ type: 'quiz_ok', firstTry: true });
+          } else {
+            state.quizStats.wrongAttempts += 1;
+            recordQuizStat({ asked: 1, wrong: 1 }).catch(() => {});
+            timeDeltaSeq += 1;
+            state.timeDeltaFx = { delta: -TIME_QUIZ_PENALTY_SEC, seq: timeDeltaSeq };
+            aq.earnedTimeBonus = -TIME_QUIZ_PENALTY_SEC;
+            aq.feedbackMessage = `아쉬워요! 모둠 시간 -${TIME_QUIZ_PENALTY_SEC}초 패널티 (최소 ${TIME_QUIZ_MIN_REMAINING}초 유지)`;
+            emit({
+              type: 'time_penalty',
+              delta: -TIME_QUIZ_PENALTY_SEC,
+              x: pl?.x,
+              y: pl?.y,
+              text: `-${TIME_QUIZ_PENALTY_SEC}초`,
+              color: '#E03131',
+            });
+          }
+
+          commitGroupTimeQuizResult(isCorrect).then((res) => {
+            if (!res.ok && res.limitReached && state.activeQuiz) {
+              state.activeQuiz.feedbackMessage = '다른 모둠원이 마지막 시간 연장 기회를 먼저 사용했어요.';
+              state.activeQuiz.grantedSpeedBuff = false;
+              if (pl) pl.speedBuffTimer = 0;
+              notify();
+            }
+          }).catch(() => {});
+          notify();
+          break;
+        }
 
         if (idx !== aq.quiz.answerIndex) {
           aq.attempts += 1;
@@ -4631,18 +4885,7 @@ export function createCloudStore(options = {}) {
           }
         }
 
-        if (aq.mode === 'time') {
-          const addSec = aq.firstTryCorrect ? 15 : 10;
-          const bonusPts = aq.firstTryCorrect ? 30 : 15;
-          state.timeQuizCooldown = TIME_QUIZ_COOLDOWN;
-          aq.earnedTimeBonus = addSec;
-          aq.earnedBonusScore = bonusPts;
-          commitGroupTimeQuizBonus(addSec, bonusPts).catch(() => {});
-          aq.feedbackMessage = aq.firstTryCorrect
-            ? `첫 시도 정답! 모든 주문 ⏱️+${addSec}초 · +${bonusPts}점 · 스피드 업!`
-            : `정답이에요! 모든 주문 ⏱️+${addSec}초 · +${bonusPts}점!`;
-          emit({ type: 'time_bonus', delta: addSec, text: `주문 +${addSec}초` });
-        } else if (aq.mode === 'order') {
+        if (aq.mode === 'order') {
           commitGroupOrder({
             directBonusScore: aq.firstTryCorrect ? QUIZ_BONUS_SCORE : 0,
             bonusTime: aq.firstTryCorrect ? QUIZ_BONUS_TIME : 0,
@@ -4755,7 +4998,8 @@ export function createCloudStore(options = {}) {
         if (Math.ceil(state.timeQuizCooldown) !== prevCd) notify();
       }
       if (endAt > 0) {
-        const nextLeft = Math.max(0, (endAt - Math.max(now, startAt)) / 1000);
+        const effectiveEndAt = endAt + (Number(state.groupTimeOffsetSec) || 0) * 1000;
+        const nextLeft = Math.max(0, (effectiveEndAt - Math.max(now, startAt)) / 1000);
         if (Math.ceil(nextLeft) !== Math.ceil(state.timeLeft)) {
           state.timeLeft = nextLeft;
           notify();
@@ -4763,6 +5007,10 @@ export function createCloudStore(options = {}) {
           state.timeLeft = nextLeft;
         }
         const elapsedSec = startAt > 0 ? Math.max(0, (now - startAt) / 1000) : 0;
+        if (nextLeft > RUSH_THRESHOLD) {
+          state.isRushTime = false;
+          lastRushEmitted = false;
+        }
         const diff = getDifficultySpec(elapsedSec, state.timeLeft <= RUSH_THRESHOLD && state.timeLeft > 0);
         if (diff.level > (state.difficultyLevel || 1)) {
           state.difficultyLevel = diff.level;
@@ -4782,7 +5030,7 @@ export function createCloudStore(options = {}) {
           state.rushBannerTimer = Math.max(0, state.rushBannerTimer - dt);
           if (state.rushBannerTimer === 0) notify();
         }
-        if (now >= endAt && state.phase === 'playing') {
+        if (now >= effectiveEndAt && state.phase === 'playing') {
           clearCatchTimers();
           dashCollisionInFlight = false;
           throwInFlight = false;
@@ -5102,7 +5350,7 @@ export function createCloudStore(options = {}) {
     );
   }
 
-  async function createRoom({ teacherName = '선생님', groupCount = 4, maxPerGroup = 4, durationSec = 180, quizSet = null, activeUnitIds = null, quizTrigger = 'order', difficultyPreset = 'normal' } = {}) {
+  async function createRoom({ teacherName = '선생님', groupCount = 4, maxPerGroup = 4, durationSec = 180, quizSet = null, activeUnitIds = null, quizTrigger = 'serve', difficultyPreset = 'normal' } = {}) {
     await connect();
     clearSubscriptions();
 
@@ -5136,7 +5384,7 @@ export function createCloudStore(options = {}) {
       maxPerGroup: mp,
       durationSec: dur,
       activeUnitIds: roomActiveUnitIds,
-      quizTrigger: ['order', 'serve', 'both'].includes(quizTrigger) ? quizTrigger : 'order',
+      quizTrigger: ['order', 'serve', 'both'].includes(quizTrigger) ? quizTrigger : 'serve',
       difficultyPreset: DIFFICULTY_PRESETS[difficultyPreset] ? difficultyPreset : 'normal',
       startAt: 0,
       endAt: 0,
@@ -5193,7 +5441,7 @@ export function createCloudStore(options = {}) {
     return { ok: true, roomCode: code, room: getRoomSnapshot() };
   }
 
-  async function createSquadRoom({ nickname, groupName = '1모둠', maxPlayers = 4, durationSec = 180, quizSet = null, activeUnitIds = null, quizTrigger = 'order', difficultyPreset = 'normal' } = {}) {
+  async function createSquadRoom({ nickname, groupName = '1모둠', maxPlayers = 4, durationSec = 180, quizSet = null, activeUnitIds = null, quizTrigger = 'serve', difficultyPreset = 'normal' } = {}) {
     const cleanNick = String(nickname || '').trim().slice(0, 12);
     if (!cleanNick) {
       return { ok: false, error: '닉네임을 입력해 주세요.' };
@@ -5238,7 +5486,7 @@ export function createCloudStore(options = {}) {
       maxPerGroup: mp,
       durationSec: dur,
       activeUnitIds: roomActiveUnitIds,
-      quizTrigger: ['order', 'serve', 'both'].includes(quizTrigger) ? quizTrigger : 'order',
+      quizTrigger: ['order', 'serve', 'both'].includes(quizTrigger) ? quizTrigger : 'serve',
       difficultyPreset: DIFFICULTY_PRESETS[difficultyPreset] ? difficultyPreset : 'normal',
       startAt: 0,
       endAt: 0,

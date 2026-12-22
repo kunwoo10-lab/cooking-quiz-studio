@@ -1,5 +1,24 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.8.0 업데이트 — 기본 '서빙 제출' 퀴즈 잠금 & 시간 연장 퀴즈(`+30초 / -10초`) 개편 (`main`)
+
+- **기본 퀴즈 출제 시점 '서빙 제출(`serve`)' 전환 및 교사 잠금 (`store.js`, `classroom.js`, `admin.js`, `game.js`, `index.html`, `style.css`)**:
+  - 1인 모드(`DEFAULT_SETTINGS`), 교사 학급방(`createRoom`, `#class-quiz-trigger`), 학생 소규모 모둠방(`createSquadRoom`) 모두 기본값을 `serve`(`서빙 제출`)로 변경.
+  - 1회성 `localStorage` 마이그레이션(`cqs_quiz_trigger_serve_v1`)을 추가해 기존 기기에 저장된 `order` 설정도 자동으로 `serve`로 전환(기타 개인 설정 유지).
+  - 일반 설정 모달(`#settings-modal`)의 출제 시점 선택 버튼을 읽기 전용 배지(`#settings-quiz-trigger-badge`)로 잠그고, `UPDATE_SETTINGS`에서 `adminAuthorized === true`일 때만 `quizTrigger` 변경을 허용.
+  - 관리자 패널(`#adminPanelModal`)에 48px 터치 규격의 퀴즈 출제 시점 선택 영역(`.admin-trigger-box`)을 추가.
+- **시간 연장 퀴즈 개편 (`⏱️ 퀴즈 +30초`, `store.js`, `audio.js`, `render3d.js`, `render2d.js`, `game.js`, `index.html`, `style.css`)**:
+  - 1회 기회 즉시 판정: 정답 시 `+30초` 연장(멀티플레이는 모둠 라운드 남은 시간 및 진행 중인 주문 시간 모두 반영) + 스피드 업 `7초`, 오답 시 `-10초` 패널티(남은 시간 최소 `5초` 하한 유지, 즉시 게임오버 방지) + 빨간 플로팅 텍스트(`#time-float-fx` 및 3D/2D 월드 팝업 `-10초`) + 하강 오답 효과음(`time_penalty`).
+  - 개인별 쿨타임 `120초`(버튼에 `M:SS` 표시) 및 한 판당 모둠/1인 전체 최대 `3회` 제한(옆에 `3/3` 남은 횟수 배지 표시).
+  - 멀티플레이(`cloudStore`)는 기존 `rooms/$roomCode/groups/$groupId` 경로(`timeQuizUsed`, `groupTimeOffsetSec`, `lastEvent`) 안에서만 트랜잭션 동기화해 Firebase 보안 규칙 무수정 호환.
+- **검증 결과**:
+  - `node --check *.js`: `SYNTAX_OK`.
+  - 신규 검증(`quiz_rules_v480_test.mjs`): **`QUIZ_RULES_V480_TESTS_PASSED`** (마이그레이션, 미인증 변경 차단, 관리자 변경 영속화, 1인/멀티플레이 `+30초`/`-10초`·1회 판정·`120초` 개인 쿨타임·`5초` 하한·최대 `3회` 제한, Firebase 보안 규칙 위반 **0건**, `backdrop-filter=4` · `PointLight=1` · `FIREBASE_SETUP.md` 무수정).
+  - 회귀 단위 테스트: `patch_a` **8/8**, `patch_b` **7/7**, `qa_v461` **4/4**, `squad_v470` **4/4**, `bugfix_v471` **6/6**, `chef_colors_v473` 통과.
+  - 헤드리스 Chrome(`1000×600`, 터치): `CHROME_QUIZ_RULES_V480_OK` (`#center-sub-row` `378..622` 비중첩, 관리자 3버튼 `>=48px`, 즉시 오답·`-10초` FX·`2/3`·`2:00` 쿨타임 확인, 콘솔/페이지 에러 0건), `CHROME_SQUAD_V470_OK`, `CHROME_BUGFIX_V471_OK`, `CHROME_CHEF_COLORS_V473_OK`.
+
+---
+
 ## v4.7.3 업데이트 — 멀티플레이 요리사별 고유 색상 보장 및 3D·2D 색상 시인성 강화 (`main`)
 
 - **색상 중복 방지 및 동기화 (`store.js`)**:

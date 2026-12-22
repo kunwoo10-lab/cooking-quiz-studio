@@ -69,6 +69,7 @@
     <!-- In-game HUD -->
     <div id="hud" aria-hidden="true">
       <div id="fever-edge-glow" class="fever-edge-glow hidden" aria-hidden="true"></div>
+      <div id="time-float-fx" class="time-float-fx hidden" aria-hidden="true"></div>
       <header id="hud-top">
         <!-- Top-left: Order cards (max 3), Combo & Speed Buff -->
         <section id="orders-area" aria-label="주문 목록">
@@ -95,7 +96,8 @@
           </section>
           <div id="center-sub-row">
             <span id="difficulty-pill" class="diff-lv-1">Lv.1 영업 시작</span>
-            <button id="btn-time-quiz" type="button" class="time-quiz-btn" title="시간 연장 퀴즈 풀기 (T)">⏱️ 퀴즈 +20초</button>
+            <button id="btn-time-quiz" type="button" class="time-quiz-btn" title="시간 연장 퀴즈 풀기 (T)">⏱️ 퀴즈 +30초</button>
+            <span id="time-quiz-uses-badge" class="time-quiz-uses" aria-label="남은 시간 연장 퀴즈 횟수">3/3</span>
           </div>
         </div>
 
@@ -328,14 +330,10 @@
 
             <div class="setting-row compact-row">
               <div>
-                <strong>퀴즈 출제 시점</strong>
-                <span class="setting-desc">언제 문제를 풀지 선택합니다</span>
+                <strong>🔒 퀴즈 출제 시점 (교사 잠금)</strong>
+                <span id="settings-quiz-trigger-desc" class="setting-desc">현재: 서빙 제출 (관리자 인증 후 변경 가능)</span>
               </div>
-              <div class="segmented" role="group" aria-label="퀴즈 출제 시점">
-                <button id="quiz-trigger-order" type="button" class="seg-btn" data-trigger="order">주문 받기</button>
-                <button id="quiz-trigger-serve" type="button" class="seg-btn" data-trigger="serve">서빙 제출</button>
-                <button id="quiz-trigger-both" type="button" class="seg-btn" data-trigger="both">둘 다</button>
-              </div>
+              <span id="settings-quiz-trigger-badge" class="chip chip-mode">서빙 제출</span>
             </div>
 
             <div class="setting-row compact-row">
@@ -692,9 +690,9 @@
             <label class="field-group" for="class-quiz-trigger">
               <span>퀴즈 출제 시점</span>
               <select id="class-quiz-trigger">
-                <option value="order">주문 받기</option>
-                <option value="serve">서빙 제출</option>
+                <option value="serve" selected>서빙 제출</option>
                 <option value="both">둘 다</option>
+                <option value="order">주문 받기</option>
               </select>
             </label>
             <label class="field-group" for="class-difficulty-preset">
@@ -962,6 +960,18 @@
             <span class="setting-desc">켜면 학생들이 2~4명 모둠방을 직접 만들고 방장도 함께 플레이할 수 있어요</span>
           </div>
           <button id="btn-admin-toggle-squad" type="button" class="toggle-btn on admin-tool-btn" aria-pressed="true">허용 (켜짐)</button>
+        </div>
+
+        <div class="admin-trigger-box">
+          <div>
+            <strong>퀴즈 출제 시점</strong>
+            <span class="setting-desc">학생 설정에서는 잠기며, 1인·소규모 모둠방 기본 출제 시점으로 적용돼요</span>
+          </div>
+          <div class="segmented admin-trigger-group" role="group" aria-label="관리자 퀴즈 출제 시점">
+            <button id="admin-quiz-trigger-serve" type="button" class="seg-btn admin-trigger-opt active" data-trigger="serve">서빙 제출</button>
+            <button id="admin-quiz-trigger-order" type="button" class="seg-btn admin-trigger-opt" data-trigger="order">주문 받기</button>
+            <button id="admin-quiz-trigger-both" type="button" class="seg-btn admin-trigger-opt" data-trigger="both">둘 다</button>
+          </div>
         </div>
 
         <div class="admin-pin-box">

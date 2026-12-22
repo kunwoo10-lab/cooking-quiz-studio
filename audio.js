@@ -512,6 +512,10 @@ export function createAudioEngine() {
         playTone(880, 0.08, 'sine', 0.065, null, 0.065);
         playTone(1174, 0.12, 'triangle', 0.065, null, 0.13);
         break;
+      case 'time_penalty':
+        playTone(300, 0.11, 'sawtooth', 0.065, 210);
+        playTone(210, 0.18, 'sawtooth', 0.07, 130, 0.1);
+        break;
       case 'difficulty_up':
         playTone(392, 0.1, 'square', 0.04);
         playTone(523, 0.1, 'square', 0.04, null, 0.09);

@@ -1275,6 +1275,14 @@ export function createRenderer3D(canvas, options = {}) {
         spawnPopup(wx, 1.95, wz, evt.text || '🔥 불 껐다!', '#2E9FD6', true);
         break;
       }
+      case 'time_bonus': {
+        if (evt.text) spawnPopup(wx, 1.92, wz, evt.text, evt.color || '#1F8A4D', true);
+        break;
+      }
+      case 'time_penalty': {
+        spawnPopup(wx, 1.92, wz, evt.text || '-10초', evt.color || '#E03131', true);
+        break;
+      }
       default:
         break;
     }

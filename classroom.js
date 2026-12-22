@@ -273,7 +273,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     }
 
     const curSettings = getCurrentSettings ? getCurrentSettings() : {};
-    if (curSettings.quizTrigger) triggerSelect.value = curSettings.quizTrigger;
+    triggerSelect.value = curSettings.quizTrigger || 'serve';
     if (curSettings.difficultyPreset && ['easy', 'normal', 'hard'].includes(curSettings.difficultyPreset)) {
       presetSelect.value = curSettings.difficultyPreset;
     }
@@ -971,7 +971,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
         durationSec: Number(durationSelect.value),
         quizSet: chosenSet,
         activeUnitIds: roomActiveUnitIds,
-        quizTrigger: triggerSelect.value,
+        quizTrigger: triggerSelect.value || 'serve',
         difficultyPreset: presetSelect.value,
       });
 
@@ -1038,7 +1038,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
         durationSec: 180,
         quizSet: chosenSet,
         activeUnitIds,
-        quizTrigger: curSettings.quizTrigger || 'order',
+        quizTrigger: curSettings.quizTrigger || 'serve',
         difficultyPreset: curSettings.difficultyPreset || 'normal',
       });
       if (!res.ok) {

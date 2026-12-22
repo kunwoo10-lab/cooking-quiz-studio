@@ -27,6 +27,8 @@ import {
 
 export function createAdminController({
   getCurrentUnitIds,
+  getCurrentQuizTrigger,
+  onChangeQuizTrigger,
   onConfirmUnits,
   onSquadSettingChange,
   onOpenStudio,
@@ -66,6 +68,7 @@ export function createAdminController({
   const btnOpenStudio = document.getElementById('btn-admin-open-studio');
   const btnOpenRanking = document.getElementById('btn-admin-open-ranking');
   const btnToggleSquad = document.getElementById('btn-admin-toggle-squad');
+  const triggerBtns = Array.from(panelModal.querySelectorAll('.admin-trigger-opt'));
   const pinNewInput = document.getElementById('admin-pin-new');
   const pinConfirmInput = document.getElementById('admin-pin-confirm');
   const btnPinSave = document.getElementById('btn-admin-pin-save');
@@ -292,6 +295,7 @@ export function createAdminController({
     }
 
     renderSquadToggle();
+    renderQuizTrigger();
   }
 
   function renderSquadToggle() {
@@ -300,6 +304,16 @@ export function createAdminController({
     btnToggleSquad.textContent = allowed ? '허용 (켜짐)' : '잠김 (꺼짐)';
     btnToggleSquad.classList.toggle('on', allowed);
     btnToggleSquad.setAttribute('aria-pressed', String(allowed));
+  }
+
+  function renderQuizTrigger() {
+    if (triggerBtns.length === 0) return;
+    const current = getCurrentQuizTrigger ? (getCurrentQuizTrigger() || 'serve') : 'serve';
+    for (const btn of triggerBtns) {
+      const active = btn.dataset.trigger === current;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
   }
 
   // Bind PIN keypad
@@ -408,6 +422,21 @@ export function createAdminController({
         : '학생 소규모 모둠방 만들기를 잠갔습니다.';
       setStatus(msg, nextAllowed ? 'ok' : 'warn');
       if (showNotice) showNotice(msg, nextAllowed ? 'success' : 'warn');
+    });
+  }
+
+  // Admin-locked quiz trigger selector ('serve' | 'order' | 'both')
+  const triggerLabels = { serve: '서빙 제출', order: '주문 받기', both: '둘 다' };
+  for (const btn of triggerBtns) {
+    btn.addEventListener('click', () => {
+      const nextTrigger = btn.dataset.trigger;
+      if (!['serve', 'order', 'both'].includes(nextTrigger)) return;
+      if (onChangeQuizTrigger) onChangeQuizTrigger(nextTrigger);
+      renderQuizTrigger();
+      const label = triggerLabels[nextTrigger] || nextTrigger;
+      const msg = `퀴즈 출제 시점을 '${label}'로 변경했습니다.`;
+      setStatus(msg, 'ok');
+      if (showNotice) showNotice(msg, 'success');
     });
   }
 
