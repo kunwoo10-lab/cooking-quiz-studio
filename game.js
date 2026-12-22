@@ -323,6 +323,8 @@ const classroom = createClassroomController({
     attachStore(cloudStore);
   },
   onReturnSolo() {
+    exitOpen = false;
+    exitModal?.classList.add('hidden');
     attachStore(localStore);
   },
   getCurrentSettings() {
@@ -736,21 +738,27 @@ function syncSettingsModal(state) {
   }
   updatePerfReadout();
 
+  const isCoop = store.getMeta?.().adapter === 'cloudStore';
   for (const btn of quizTriggerBtns) {
     btn.classList.toggle('active', btn.dataset.trigger === s.quizTrigger);
+    btn.disabled = isCoop;
   }
   for (const btn of presetBtns) {
     btn.classList.toggle('active', btn.dataset.preset === s.difficultyPreset);
+    btn.disabled = isCoop;
   }
 
   const presetLabel = DIFFICULTY_PRESETS[s.difficultyPreset]?.label || '사용자 지정';
-  difficultyPresetDesc.textContent = `현재: ${presetLabel} (${s.chopTaps}회 / ${s.cookTime}초 / ${s.burnGrace}초)`;
+  difficultyPresetDesc.textContent = `현재: ${presetLabel} (${s.chopTaps}회 / ${s.cookTime}초 / ${s.burnGrace}초)${isCoop ? ' · 학급방 설정 적용 중' : ''}`;
 
   rangeChopTaps.value = String(s.chopTaps);
+  rangeChopTaps.disabled = isCoop;
   valChopTaps.textContent = `${s.chopTaps}회`;
   rangeCookTime.value = String(s.cookTime);
+  rangeCookTime.disabled = isCoop;
   valCookTime.textContent = `${Number(s.cookTime).toFixed(1)}초`;
   rangeBurnGrace.value = String(s.burnGrace);
+  rangeBurnGrace.disabled = isCoop;
   valBurnGrace.textContent = `${Number(s.burnGrace).toFixed(1)}초`;
 
   toggleSoundBtn.textContent = s.soundEnabled ? '켜짐' : '꺼짐';
@@ -1236,19 +1244,30 @@ function openAdminFromUi() {
   admin.openPinGate();
 }
 
-btnStart.addEventListener('click', () => {
-  ensureAudio();
-  settingsOpen = false;
-  exitOpen = false;
-  studio.close();
-  admin.close({ notifyClose: false });
-  rankingModal?.close?.();
-  classroom.close();
-  if (store !== localStore) {
-    attachStore(localStore);
+let soloStartBusy = false;
+btnStart.addEventListener('click', async () => {
+  if (soloStartBusy) return;
+  soloStartBusy = true;
+  btnStart.disabled = true;
+  try {
+    ensureAudio();
+    settingsOpen = false;
+    exitOpen = false;
+    studio.close();
+    admin.close({ notifyClose: false });
+    rankingModal?.close?.();
+    classroom.close();
+    if (classroom.getActiveCloudStore?.()) {
+      await classroom.leaveActiveRoom();
+    } else if (store !== localStore) {
+      attachStore(localStore);
+    }
+    soloRoundSeq += 1;
+    store.dispatch({ type: 'START_GAME' });
+  } finally {
+    soloStartBusy = false;
+    btnStart.disabled = false;
   }
-  soloRoundSeq += 1;
-  store.dispatch({ type: 'START_GAME' });
 });
 
 if (btnOpenClassroom) {
@@ -1858,8 +1877,12 @@ async function checkSharedQuizUrl() {
       updateActiveSetLabels();
     }
     if (window.history?.replaceState) {
-      const cleanUrl = window.location.pathname + window.location.search;
-      window.history.replaceState(null, '', cleanUrl);
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('quiz');
+      if (cleanUrl.hash && /(?:^|[#&])quiz=/.test(cleanUrl.hash)) {
+        cleanUrl.hash = '';
+      }
+      window.history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
     }
   }
 }

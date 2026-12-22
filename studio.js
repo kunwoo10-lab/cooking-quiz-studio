@@ -382,7 +382,7 @@ export function createQuizStudio({ onLibraryChange, onClose, showNotice } = {}) 
     if (!q) return;
     const val = qImageUrlInput.value.trim();
     if (!val) {
-      if (!q.image.startsWith('data:')) {
+      if (!String(q.image || '').startsWith('data:')) {
         q.image = '';
         persist(true);
         renderImagePreview('');
@@ -404,15 +404,22 @@ export function createQuizStudio({ onLibraryChange, onClose, showNotice } = {}) 
     const file = qImageFileInput.files?.[0];
     qImageFileInput.value = '';
     if (!file) return;
-    const q = getActiveQuizSet(library).questions[selectedQuestionIdx];
-    if (!q) return;
+    const targetSetId = library.activeSetId;
+    const targetIdx = selectedQuestionIdx;
+    const startSet = getActiveQuizSet(library);
+    if (!startSet?.questions?.[targetIdx]) return;
     try {
       setStatus('이미지 최적화 중...', 'info');
       const dataUrl = await resizeImageFileToDataUrl(file, 480, 320, 0.72);
-      q.image = dataUrl;
-      qImageUrlInput.value = '';
+      const targetSet = library.sets.find((s) => s.id === targetSetId);
+      const targetQ = targetSet?.questions?.[targetIdx];
+      if (!targetQ) return;
+      targetQ.image = dataUrl;
       persist(false);
-      renderImagePreview(dataUrl);
+      if (library.activeSetId === targetSetId && selectedQuestionIdx === targetIdx) {
+        qImageUrlInput.value = '';
+        renderImagePreview(dataUrl);
+      }
       renderQuestionList();
       setStatus('이미지가 압축되어 추가되었습니다.', 'ok');
     } catch (err) {

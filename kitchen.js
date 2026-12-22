@@ -653,7 +653,7 @@ export function getActionHint(station, heldItem, orders = [], quizTrigger = 'ord
         if (station.item.kind === 'plate' && heldItem.kind === 'ingredient' && canAddToPlate(station.item, heldItem).ok) {
           return '접시 담기';
         }
-        if (heldItem.kind === 'plate' && station.item.kind === 'plate') {
+        if (heldItem.kind === 'plate' && station.item.kind === 'plate' && canMergePlates(heldItem, station.item)) {
           return '접시 합치기';
         }
       }

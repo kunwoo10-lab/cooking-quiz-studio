@@ -919,10 +919,12 @@ export function createLocalStore(options = {}) {
   function freezeAllPlayers() {
     for (const pl of Object.values(state.players)) {
       pl.holdingInteract = false;
+      pl.workingStationKey = null;
       pl.moveX = 0;
       pl.moveY = 0;
       pl.moving = false;
       pl.dashTimer = 0;
+      pl.stunTimer = 0;
     }
   }
 
@@ -931,6 +933,10 @@ export function createLocalStore(options = {}) {
     state.phase = 'gameover';
     state.paused = false;
     state.activeQuiz = null;
+    state.isRushTime = false;
+    state.isFever = false;
+    state.rushBannerTimer = 0;
+    state.thrownItems = [];
     freezeAllPlayers();
     if (state.score > state.highScore) {
       state.highScore = state.score;
@@ -1677,6 +1683,7 @@ export function createLocalStore(options = {}) {
       case 'DASH': {
         const player = state.players[actorId];
         if (!player || state.phase !== 'playing' || state.paused || state.activeQuiz) break;
+        if ((player.stunTimer || 0) > 0) break;
         if (player.dashCooldown > 0 || player.dashTimer > 0) {
           emit({ type: 'dash_cd' });
           break;
@@ -2052,6 +2059,7 @@ export function createLocalStore(options = {}) {
 
     if (state.rushBannerTimer > 0) {
       state.rushBannerTimer = Math.max(0, state.rushBannerTimer - dt);
+      if (state.rushBannerTimer === 0) hudDirty = true;
     }
 
     const diff = getDifficultySpec(state.elapsed, state.isRushTime);
@@ -3141,28 +3149,31 @@ export function createCloudStore(options = {}) {
 
     if (norm.lastEvent && norm.lastEvent.at && norm.lastEvent.id !== state._lastEventId) {
       state._lastEventId = norm.lastEvent.id;
-      const evt = norm.lastEvent;
-      emit(evt);
-      if (evt.type === 'fire_start') {
-        state.toast = { text: '🔥 화덕에 불이 났어요! 🧯 소화기로 불을 꺼주세요!', tone: 'danger', timer: 3.0 };
-      } else if (evt.type === 'fire_extinguished') {
-        state.toast = { text: '🔥 불 껐다! 화덕을 다시 사용할 수 있어요!', tone: 'success', timer: 2.4 };
-      } else if (evt.type === 'throw') {
-        const delayMs = Math.max(80, Math.round((Number(evt.duration) || 0.3) * 1000));
-        const tid = setTimeout(() => {
-          pendingCatchTimers.delete(tid);
-          if (state.phase === 'playing') {
-            emit({
-              type: 'catch',
-              x: evt.toX,
-              y: evt.toY,
-              landingType: evt.landingType,
-              text: evt.landingType === 'catch' ? '패스 캐치!' : (evt.landingType === 'station' ? '안착!' : undefined),
-              color: evt.landingType === 'catch' ? '#2EC4B6' : '#3B9A62',
-            });
-          }
-        }, delayMs);
-        pendingCatchTimers.add(tid);
+      const evtAgeMs = Math.abs(now - (Number(norm.lastEvent.at) || 0));
+      if (evtAgeMs <= 4000) {
+        const evt = norm.lastEvent;
+        emit(evt);
+        if (evt.type === 'fire_start') {
+          state.toast = { text: '🔥 화덕에 불이 났어요! 🧯 소화기로 불을 꺼주세요!', tone: 'danger', timer: 3.0 };
+        } else if (evt.type === 'fire_extinguished') {
+          state.toast = { text: '🔥 불 껐다! 화덕을 다시 사용할 수 있어요!', tone: 'success', timer: 2.4 };
+        } else if (evt.type === 'throw') {
+          const delayMs = Math.max(80, Math.round((Number(evt.duration) || 0.3) * 1000));
+          const tid = setTimeout(() => {
+            pendingCatchTimers.delete(tid);
+            if (state.phase === 'playing') {
+              emit({
+                type: 'catch',
+                x: evt.toX,
+                y: evt.toY,
+                landingType: evt.landingType,
+                text: evt.landingType === 'catch' ? '패스 캐치!' : (evt.landingType === 'station' ? '안착!' : undefined),
+                color: evt.landingType === 'catch' ? '#2EC4B6' : '#3B9A62',
+              });
+            }
+          }, delayMs);
+          pendingCatchTimers.add(tid);
+        }
       }
     }
   }
@@ -3209,6 +3220,7 @@ export function createCloudStore(options = {}) {
           localRoundStats = makeEmptyActionStats();
           state.localPlayerStats = makeEmptyActionStats();
           pendingStatsPatch = { interactions: 0, served: 0, washed: 0, chopped: 0, dashed: 0, bonked: 0 };
+          emit({ type: 'start' });
         }
         // Snap local player to synchronized spawn & reset movement/dash/buff/stun flags
         const p = roomGroups?.[myGroupId]?.players?.[localUid];
@@ -3315,20 +3327,30 @@ export function createCloudStore(options = {}) {
     const snapshotPatch = { ...p };
     pendingStatsPatch = { interactions: 0, served: 0, washed: 0, chopped: 0, dashed: 0, bonked: 0 };
 
-    await backend.runTransaction(`rooms/${roomCode}/members/${localUid}/stats`, (cur) => {
-      const next = cur ? { ...cur } : {};
-      next.quizAsked = Number(next.quizAsked) || 0;
-      next.quizCorrect = Number(next.quizCorrect) || 0;
-      next.quizFirstTry = Number(next.quizFirstTry) || 0;
-      next.quizWrong = Number(next.quizWrong) || 0;
-      next.interactions = (Number(next.interactions) || 0) + snapshotPatch.interactions;
-      next.served = (Number(next.served) || 0) + snapshotPatch.served;
-      next.washed = (Number(next.washed) || 0) + snapshotPatch.washed;
-      next.chopped = (Number(next.chopped) || 0) + snapshotPatch.chopped;
-      next.dashed = (Number(next.dashed) || 0) + snapshotPatch.dashed;
-      next.bonked = (Number(next.bonked) || 0) + snapshotPatch.bonked;
-      return next;
-    });
+    try {
+      await backend.runTransaction(`rooms/${roomCode}/members/${localUid}/stats`, (cur) => {
+        const next = cur ? { ...cur } : {};
+        next.quizAsked = Number(next.quizAsked) || 0;
+        next.quizCorrect = Number(next.quizCorrect) || 0;
+        next.quizFirstTry = Number(next.quizFirstTry) || 0;
+        next.quizWrong = Number(next.quizWrong) || 0;
+        next.interactions = (Number(next.interactions) || 0) + snapshotPatch.interactions;
+        next.served = (Number(next.served) || 0) + snapshotPatch.served;
+        next.washed = (Number(next.washed) || 0) + snapshotPatch.washed;
+        next.chopped = (Number(next.chopped) || 0) + snapshotPatch.chopped;
+        next.dashed = (Number(next.dashed) || 0) + snapshotPatch.dashed;
+        next.bonked = (Number(next.bonked) || 0) + snapshotPatch.bonked;
+        return next;
+      });
+    } catch (err) {
+      pendingStatsPatch.interactions += snapshotPatch.interactions;
+      pendingStatsPatch.served += snapshotPatch.served;
+      pendingStatsPatch.washed += snapshotPatch.washed;
+      pendingStatsPatch.chopped += snapshotPatch.chopped;
+      pendingStatsPatch.dashed += snapshotPatch.dashed;
+      pendingStatsPatch.bonked += snapshotPatch.bonked;
+      throw err;
+    }
   }
 
   async function recordQuizStat(delta) {
@@ -3892,7 +3914,8 @@ export function createCloudStore(options = {}) {
       const group = normalizeGroupForTx(raw);
       const player = group.players[localUid];
       const station = group.stations[ps.stationKey];
-      if (!player?.heldItem || player.heldItem.kind !== 'plate' || !station) return undefined;
+      if (!player?.heldItem || player.heldItem.kind !== 'plate' || player.heldItem.dirty || !station) return undefined;
+      if (matchPlateToRecipe(player.heldItem.contents)?.id !== ps.recipeId) return undefined;
       const orderIdx = group.orders.findIndex((o) => o.uid === ps.orderUid);
       if (orderIdx === -1) return undefined;
       const recipe = RECIPE_MAP[ps.recipeId];
@@ -3935,6 +3958,9 @@ export function createCloudStore(options = {}) {
         text: `+${servedPoints}점${orderExt > 0 ? ` · +${orderExt}초` : ''}`,
         color: isRush ? '#E87A24' : (isFever ? '#F59E0B' : '#3B9A62'),
       };
+      if (group.orders.length === 0) {
+        group.autoOrderAt = Math.min(group.autoOrderAt || Infinity, now + AUTO_ORDER_EMPTY_DELAY * 1000);
+      }
       return group;
     });
     if (res.committed) {
@@ -4102,9 +4128,19 @@ export function createCloudStore(options = {}) {
       && !player.heldItem.dirty
     ) {
       const recipe = matchPlateToRecipe(player.heldItem.contents);
-      const matchOrder = recipe && state.orders.find((o) => o.recipeId === recipe.id);
+      let matchOrder = null;
+      if (recipe) {
+        let lowest = Infinity;
+        for (const o of state.orders) {
+          if (o.recipeId === recipe.id && o.timeLeft < lowest) {
+            lowest = o.timeLeft;
+            matchOrder = o;
+          }
+        }
+      }
       if (recipe && matchOrder) {
         const quiz = pickQuizFromRoom();
+        if (!quiz) return;
         player.moveX = 0;
         player.moveY = 0;
         player.moving = false;
@@ -4460,6 +4496,7 @@ export function createCloudStore(options = {}) {
           break;
         }
         const quiz = pickQuizFromRoom();
+        if (!quiz) break;
         const pl = state.players[localUid];
         if (pl) {
           pl.moveX = 0;
@@ -4499,6 +4536,7 @@ export function createCloudStore(options = {}) {
           break;
         }
         const quiz = pickQuizFromRoom();
+        if (!quiz) break;
         const pl = state.players[localUid];
         if (pl) {
           pl.moveX = 0;
@@ -4611,7 +4649,17 @@ export function createCloudStore(options = {}) {
       }
 
       case 'UPDATE_SETTINGS': {
-        const next = sanitizeSettings({ ...state.settings, ...payload });
+        const devicePatch = {};
+        if (typeof payload.soundEnabled === 'boolean') devicePatch.soundEnabled = payload.soundEnabled;
+        if (typeof payload.bgmEnabled === 'boolean') devicePatch.bgmEnabled = payload.bgmEnabled;
+        if (payload.bgmVolume !== undefined && Number.isFinite(Number(payload.bgmVolume))) {
+          devicePatch.bgmVolume = clamp(Number(payload.bgmVolume), 0, 1);
+        }
+        if (typeof payload.showLabels === 'boolean') devicePatch.showLabels = payload.showLabels;
+        if (['auto', 'always', 'hidden'].includes(payload.touchMode)) devicePatch.touchMode = payload.touchMode;
+        if (['3d', '2d'].includes(payload.renderMode)) devicePatch.renderMode = payload.renderMode;
+        if (['auto', 'low', 'high'].includes(payload.renderQuality)) devicePatch.renderQuality = payload.renderQuality;
+        const next = sanitizeSettings({ ...state.settings, ...devicePatch });
         settings = next;
         state.settings = { ...next };
         const stored = sanitizeSettings(safeReadStorage(SETTINGS_KEY, {}));
@@ -4632,6 +4680,7 @@ export function createCloudStore(options = {}) {
 
       case 'SET_ACTIVE_UNITS': {
         state.activeUnitIds = sanitizeUnitIds(payload.unitIds);
+        saveActiveUnitIds(state.activeUnitIds);
         notify();
         break;
       }
@@ -4697,6 +4746,7 @@ export function createCloudStore(options = {}) {
         }
         if (state.rushBannerTimer > 0) {
           state.rushBannerTimer = Math.max(0, state.rushBannerTimer - dt);
+          if (state.rushBannerTimer === 0) notify();
         }
         if (now >= endAt && state.phase === 'playing') {
           clearCatchTimers();
@@ -4756,7 +4806,14 @@ export function createCloudStore(options = {}) {
     const me = state.players[localUid];
     if (me && !inCountdown && !state.activeQuiz) {
       if (me.speedBuffTimer > 0) {
+        const prevTenth = Math.ceil(me.speedBuffTimer * 10);
         me.speedBuffTimer = Math.max(0, me.speedBuffTimer - dt);
+        if (Math.ceil(me.speedBuffTimer * 10) !== prevTenth || me.speedBuffTimer === 0) {
+          notify();
+        }
+      }
+      if (me.workPulse > 0) {
+        me.workPulse = Math.max(0, me.workPulse - dt * 5);
       }
       if ((me.dashCooldown || 0) > 0) {
         const prevD = Math.ceil(me.dashCooldown * 10);
@@ -5307,6 +5364,7 @@ export function createCloudStore(options = {}) {
         lastSyncedBonkCount = Math.max(memberBonk, rejoinGroupBonk);
         pendingStatsPatch = { interactions: 0, served: 0, washed: 0, chopped: 0, dashed: 0, bonked: missingBonk };
         state.localPlayerStats = { ...localRoundStats };
+        state._lastEventId = preRoom.groups?.[targetGroupId]?.lastEvent?.id || null;
         syncLocalWorldFromGroup(roomGroups[targetGroupId]);
         syncPhaseFromMeta();
         attachStudentSubscriptions(code, targetGroupId);

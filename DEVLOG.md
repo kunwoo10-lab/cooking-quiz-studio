@@ -1,5 +1,29 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.7.1 업데이트 — 전반적 버그 정밀 점검 및 안정화 수정 (`main`)
+
+- **치명(Critical) 버그 수정 (`store.js`, `game.js`)**:
+  - `commitGroupServeWithQuiz`: 서빙 퀴즈 제출 트랜잭션에서 접시 오염(`dirty`) 및 레시피 불일치(`matchPlateToRecipe`)를 재검증하도록 보강하고, 마지막 주문을 완료했을 때 `autoOrderAt`을 즉시 앞당겨 주문 공백을 방지.
+  - `flushMemberStats`: 일시적 Wi-Fi 단절 등으로 통계 트랜잭션이 실패하면 `snapshotPatch`를 `pendingStatsPatch`에 원복해 학생 활동/MVP 집계가 유실되지 않도록 수정.
+  - `game.js` (`btnStart`): 대기실을 닫은 뒤 1인 게임 시작을 눌렀을 때 활성 `cloudStore`가 남아 있으면 `await classroom.leaveActiveRoom()`으로 구독·타이머를 완전히 정리하고 중복 클릭 가드(`soloStartBusy`)를 추가.
+- **보통(Medium) 버그 수정 (`store.js`, `classroom.js`, `game.js`, `audio.js`, `studio.js`)**:
+  - `store.js` (`cloudStore`): `UPDATE_SETTINGS`가 방 설정(`quizTrigger`, `difficultyPreset`, `chopTaps`, `cookTime`, `burnGrace`)을 덮어쓰지 않고 기기 개인 설정만 변경하도록 제한; `SET_ACTIVE_UNITS` 시 `saveActiveUnitIds` 호출 추가; `handleInteractPressCloud`에서 가장 급한(`timeLeft` 최소) 일치 주문을 선택하고 `null` 퀴즈 가드 추가(`OPEN_TIME_QUIZ`/`OPEN_ORDER_QUIZ` 포함); 재접속 시 `_lastEventId` 선시딩 및 4초 초과 오래된 `lastEvent` 무시; 새 라운드 시작 시 `'start'` 이벤트 방출로 3D/2D 잔여 이펙트 초기화.
+  - `store.js` (`localStore`): `freezeAllPlayers()`/`finishGame()`에서 `workingStationKey`·`stunTimer`·`isRushTime`·`isFever`·`rushBannerTimer`·`thrownItems` 초기화; 기절 중 `DASH` 차단.
+  - `game.js`: 협동/모둠방 진행 중 `#settings-modal`의 방 공통 설정 버튼·슬라이더 비활성화 및 안내 문구 표시; `onReturnSolo()`에서 `#exit-modal` 자동 닫기; `checkSharedQuizUrl()`에서 URL 쿼리/해시의 `quiz=`만 제거해 새로고침 시 중복 임포트 방지.
+  - `classroom.js`: `lookupBusy` 중복 클릭 가드 및 `cleanupIdleCloud()` 헬퍼를 추가해 방 생성 실패·조회 실패·정원 초과·모달 닫기 시 유휴 150ms 타이머 및 구독 누수 차단.
+  - `audio.js`: `clearCustomBgm()`에서 `removeAttribute('src')`/`load()` 호출을 제거해 기본 MP3 BGM이 가짜 오류(`fileBgmFailed`)로 꺼지지 않도록 수정.
+  - `studio.js`: `q.image` null 가드 및 이미지 압축(`resizeImageFileToDataUrl`) 대기 중 문항/세트를 전환해도 원래 문항에만 저장되는 비동기 경합 수정.
+- **경미(Minor) 버그 수정 (`kitchen.js`, `store.js`)**:
+  - `getActionHint`: 조리대 접시 합치기 힌트가 실제 `canMergePlates()` 가능할 때만 뜨도록 수정.
+  - `rushBannerTimer` 만료(0초) 알림(`localStore`/`cloudStore`), `cloudStore` `speedBuffTimer` 0.1초 갱신·만료 알림 및 `workPulse` 감쇠 추가.
+- **검증 결과**:
+  - `node --check *.js`: `SYNTAX_OK`.
+  - 회귀 단위 테스트: `patch_a_test.mjs` **8/8**, `patch_b_test.mjs` **7/7**, `qa_v461_test.mjs` **4/4**, `squad_v470_test.mjs` **4/4 통과**.
+  - 신규 검증(`bugfix_v471_test.mjs`): **6/6 통과** (접시 합치기 힌트, `localStore` 종료/기절 대시/배너 알림, `cloudStore` 설정 잠금·서빙 퀴즈 재검증·통계 원복·오래된 이벤트 차단·2라운드 `start` 방출·HUD 타이머, 중도 재접속 이벤트 미재생, `clearCustomBgm` 기본 MP3 유지, 정적 감사 `backdrop-filter <= 4` · `PointLight <= 1` · `FIREBASE_SETUP.md` 무수정).
+  - 헤드리스 Chrome(`1000×600`, 터치): `verify_squad_v470_chrome.mjs` **`CHROME_SQUAD_V470_OK`**, `verify_bugfix_v471_chrome.mjs` **`CHROME_BUGFIX_V471_OK`** (`?quiz=` 정리, 대기실 닫기 후 1인 시작 시 `localStore` 전환·카운트다운 숨김, 협동 중 설정 잠금·음성/이름표 유지, **콘솔/페이지 에러 0건**).
+
+---
+
 ## v4.7.0 업데이트 — 학생 주도 '소규모 모둠방 (2~4명)' & 방장 동시 플레이 (`main`)
 
 - **소규모 모둠방 생성·입장·동시 플레이 (`index.html`, `style.css`, `classroom.js`, `store.js`, `game.js`)**:

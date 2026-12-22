@@ -197,10 +197,19 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   let joinBusy = false;
   let roundActionBusy = false;
   let squadCreateBusy = false;
+  let lookupBusy = false;
   let selectedSquadMax = 4;
   let closingRoom = false;
   let renderedInlineQrCode = '';
   const demoSharedRoot = { data: {}, watchers: new Set(), connWatchers: new Set(), connected: true, uidSeq: 0 };
+
+  function cleanupIdleCloud() {
+    if (!cloud || cloud.getRoomSnapshot?.()?.roomCode) return;
+    if (uiTimer) { clearInterval(uiTimer); uiTimer = null; }
+    if (roomUnsub) { roomUnsub(); roomUnsub = null; }
+    if (connUnsub) { connUnsub(); connUnsub = null; }
+    cloud = null;
+  }
 
   function setStatus(msg, tone = 'muted') {
     statusEl.textContent = msg;
@@ -967,6 +976,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       });
 
       if (!res.ok) {
+        cleanupIdleCloud();
         setStatus(res.error || '학급방 생성에 실패했습니다.', 'danger');
         return;
       }
@@ -979,6 +989,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       renderLobby(res.room);
       setStatus(`방 코드 ${res.roomCode} 생성 완료! 학생들에게 공유해 주세요.`, 'ok');
     } catch (err) {
+      cleanupIdleCloud();
       setStatus(err?.message || 'Firebase 연결 오류. FIREBASE_SETUP.md를 확인해 주세요.', 'danger');
     } finally {
       createBusy = false;
@@ -1031,6 +1042,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
         difficultyPreset: curSettings.difficultyPreset || 'normal',
       });
       if (!res.ok) {
+        cleanupIdleCloud();
         setStatus(res.error || '모둠방 생성에 실패했습니다.', 'danger');
         return;
       }
@@ -1043,6 +1055,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       renderLobby(res.room);
       setStatus(`모둠방 코드 ${res.roomCode} 생성 완료! 친구들이 입장하면 [🍳 게임 시작]을 눌러 주세요.`, 'ok');
     } catch (err) {
+      cleanupIdleCloud();
       setStatus(err?.message || '모둠방 생성 중 오류가 발생했습니다.', 'danger');
     } finally {
       squadCreateBusy = false;
@@ -1149,6 +1162,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   });
 
   btnLookupRoom.addEventListener('click', async () => {
+    if (lookupBusy) return;
     const code = joinCodeInput.value.trim().toUpperCase();
     if (code.length !== 6) {
       setStatus('6자리 방 코드를 입력해 주세요.', 'warn');
@@ -1158,11 +1172,14 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       setStatus('실제 기기 간 입장은 firebase-config.js 설정이 필요합니다. (FIREBASE_SETUP.md 참고)', 'warn');
       return;
     }
+    lookupBusy = true;
+    btnLookupRoom.disabled = true;
     try {
       const useDemo = !isFirebaseConfigured(FIREBASE_CONFIG) || Boolean(demoSharedRoot.data.rooms?.[code]);
       const instance = initCloudInstance(useDemo);
       const res = await instance.lookupRoom(code);
       if (!res.ok) {
+        cleanupIdleCloud();
         foundRoomInfo = null;
         selectedJoinGroupId = null;
         setStatus(res.error, 'danger');
@@ -1178,6 +1195,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
         const othersCount = playerIds.filter((id) => id !== myUid).length;
         const maxCap = Number(res.meta?.maxPerGroup) || 4;
         if (!res.rejoin && othersCount >= maxCap) {
+          cleanupIdleCloud();
           foundRoomInfo = null;
           selectedJoinGroupId = null;
           joinGroupStep.classList.add('hidden');
@@ -1260,7 +1278,11 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
         'ok',
       );
     } catch (err) {
+      cleanupIdleCloud();
       setStatus(err?.message || '방 조회 중 오류가 발생했습니다.', 'danger');
+    } finally {
+      lookupBusy = false;
+      btnLookupRoom.disabled = false;
     }
   });
 
@@ -1448,6 +1470,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   function close() {
     modalOpen = false;
     modal.classList.add('hidden');
+    cleanupIdleCloud();
   }
 
   function closeTopmost() {

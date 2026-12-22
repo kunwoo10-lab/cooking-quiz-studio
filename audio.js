@@ -348,7 +348,7 @@ export function createAudioEngine() {
     playPending = false;
     if (audioEl) {
       audioEl.dataset.src = '';
-      try { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } catch {}
+      try { audioEl.pause(); } catch {}
     }
     updateBgmPlayback();
   }
