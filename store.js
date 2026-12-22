@@ -57,6 +57,31 @@ export const PLAYER_SPEED = 4.4; // tiles per second
 export const PLAYER_RADIUS = 0.32;
 
 export const CHEF_COLORS = ['#D95B38', '#2D88C4', '#3B9A62', '#E59A24', '#B84B84'];
+
+function normalizeChefColor(color) {
+  const upper = String(color || '').trim().toUpperCase();
+  return CHEF_COLORS.includes(upper) ? upper : null;
+}
+
+export function pickDistinctChefColor(existingPlayers, excludeUid = null, preferredColor = null) {
+  const used = new Set();
+  if (existingPlayers && typeof existingPlayers === 'object') {
+    for (const [uid, p] of Object.entries(existingPlayers)) {
+      if (!p || (excludeUid && uid === excludeUid)) continue;
+      const norm = normalizeChefColor(p.color);
+      if (norm) used.add(norm);
+    }
+  }
+  const pref = normalizeChefColor(preferredColor);
+  if (pref && !used.has(pref)) return pref;
+  for (const col of CHEF_COLORS) {
+    if (!used.has(col)) return col;
+  }
+  const otherCount = existingPlayers
+    ? Object.keys(existingPlayers).filter((uid) => !excludeUid || uid !== excludeUid).length
+    : 0;
+  return CHEF_COLORS[otherCount % CHEF_COLORS.length];
+}
 export const GROUP_SPAWN_OFFSETS = [
   [0, 0],
   [-1.1, 0],
@@ -2493,13 +2518,22 @@ function buildInitialGroupState(groupId, groupName, existingPlayers = null, sett
   const players = {};
   if (existingPlayers && typeof existingPlayers === 'object') {
     const ids = Object.keys(existingPlayers).sort();
+    const usedColors = new Set();
     ids.forEach((uid, idx) => {
       const p = existingPlayers[uid];
       const offset = GROUP_SPAWN_OFFSETS[idx % GROUP_SPAWN_OFFSETS.length];
+      const existingCol = normalizeChefColor(p?.color);
+      let assignedColor = null;
+      if (existingCol && !usedColors.has(existingCol)) {
+        assignedColor = existingCol;
+      } else {
+        assignedColor = CHEF_COLORS.find((c) => !usedColors.has(c)) || CHEF_COLORS[idx % CHEF_COLORS.length];
+      }
+      usedColors.add(assignedColor);
       players[uid] = {
         id: uid,
         name: p.name || `셰프 ${idx + 1}`,
-        color: p.color || CHEF_COLORS[idx % CHEF_COLORS.length],
+        color: assignedColor,
         online: p.online !== false,
         x: parsed.spawn.x + offset[0],
         y: parsed.spawn.y + offset[1],
@@ -3129,7 +3163,7 @@ export function createCloudStore(options = {}) {
       } else {
         nextPlayers[uid] = {
           ...makePlayer(uid, { x: p.x, y: p.y }, p.name || '셰프'),
-          color: p.color || CHEF_COLORS[0],
+          color: normalizeChefColor(p.color) || pickDistinctChefColor(nextPlayers, uid),
           online: p.online !== false,
           facingX: p.facingX ?? 0,
           facingY: p.facingY ?? -1,
@@ -5411,7 +5445,8 @@ export function createCloudStore(options = {}) {
       }
       const slotIdx = Object.keys(grp.players).filter((id) => id !== localUid).length;
       const offset = GROUP_SPAWN_OFFSETS[slotIdx % GROUP_SPAWN_OFFSETS.length];
-      const color = CHEF_COLORS[slotIdx % CHEF_COLORS.length];
+      const existingMember = room.members?.[localUid];
+      const color = pickDistinctChefColor(grp.players, localUid, existingMember?.color);
       const now = serverNow();
 
       grp.players[localUid] = {
@@ -5434,7 +5469,6 @@ export function createCloudStore(options = {}) {
         updatedAt: now,
       };
       if (!room.members) room.members = {};
-      const existingMember = room.members[localUid];
       const nextMember = {
         uid: localUid,
         name: cleanName,
@@ -5529,6 +5563,13 @@ export function createCloudStore(options = {}) {
       if (room.groups) {
         for (const [gid, gObj] of Object.entries(room.groups)) {
           room.groups[gid] = buildInitialGroupState(gid, gObj.name || gid, gObj.players, presetSettings, startAt);
+          if (room.members) {
+            for (const [uid, pl] of Object.entries(room.groups[gid].players || {})) {
+              if (room.members[uid] && pl?.color) {
+                room.members[uid].color = pl.color;
+              }
+            }
+          }
         }
       }
       if (room.members) {

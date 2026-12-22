@@ -1,5 +1,22 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.7.3 업데이트 — 멀티플레이 요리사별 고유 색상 보장 및 3D·2D 색상 시인성 강화 (`main`)
+
+- **색상 중복 방지 및 동기화 (`store.js`)**:
+  - `pickDistinctChefColor()` 및 `normalizeChefColor()` 헬퍼를 추가해 대기실 퇴장 후 재입장(`leaveRoom`→`joinRoom`), 모둠 이동(`switchGroup`), 라운드 시작(`startRoomGame`) 시 같은 모둠 안에서 셰프 색상(`#D95B38`, `#2D88C4`, `#3B9A62`, `#E59A24`, `#B84B84`)이 겹치지 않도록 보장.
+  - `syncLocalWorldFromGroup()`에서 색상이 비어 있는 신규 참가자를 첫 번째 색상(`#D95B38`)으로 고정하지 않고 미사용 색상을 배정하도록 수정.
+  - `startRoomGame()`에서 중복 제거된 최종 색상을 `room.members[uid].color`에도 반영해 대기실·교사 모니터·MVP 카드·인게임 색상이 일치하도록 정리.
+- **3D·2D 요리사 색상 시인성 강화 (`render3d.js`, `render2d.js`, `style.css`)**:
+  - `render3d.js`: 기존 작은 목걸이(칼라) 외에 풀링된 **앞치마(`chefApron`)**, **모자 띠(`chefHatBand`)**, **발밑 팀 컬러 링(`playerRing`)**을 추가하고 칼라를 확대(`0.195, 0.055`), `playerRingMaterials`를 초기화 시점에 일괄 생성(동적 `PointLight`·프레임당 할당 0건). 내 셰프 이름표에는 `★` 접두사와 `.is-local` 강조 테두리 적용(`backdrop-filter` 추가 없음).
+  - `render2d.js`: `drawPlayer(player, showName, isLocal)`로 시그니처를 정리해 `player._showName` 변이를 제거하고, 멀티플레이 발밑 컬러 링(내 캐릭터 연한 채움+굵은 테두리), 모자 띠, 이름표 컬러 테두리 및 `★` 내 캐릭터 표시 추가.
+- **검증 결과**:
+  - `node --check *.js`: `SYNTAX_OK`.
+  - 신규 검증(`chef_colors_v473_test.mjs`): **`CHEF_COLORS_V473_TESTS_PASSED`** (5색 고유 배정, 퇴장·재입장 중복 방지, 모둠 이동 충돌 해소, `startRoomGame` 중복 제거·멤버 동기화, `backdrop-filter=4` · `PointLight=1` · `FIREBASE_SETUP.md` 무수정).
+  - 회귀 단위 테스트: `patch_a` **8/8**, `patch_b` **7/7**, `qa_v461` **4/4**, `squad_v470` **4/4**, `bugfix_v471` **6/6 통과**.
+  - 헤드리스 Chrome(`1000×600`, 터치): `verify_chef_colors_chrome.mjs` **`CHROME_CHEF_COLORS_V473_OK`** (3D/2D 5인 셰프 고유 색상·`★ 민수` 강조·`render2d` 무변이·콘솔/페이지 에러 0건), `verify_squad_v470_chrome.mjs` **`CHROME_SQUAD_V470_OK`**, `verify_bugfix_v471_chrome.mjs` **`CHROME_BUGFIX_V471_OK`**.
+
+---
+
 ## v4.7.2 업데이트 — 관리자 PIN 변경 및 힌트·안내 문구 제거 (`main`)
 
 - **관리자 PIN 기본값 변경 및 저장 키 갱신 (`quiz.js`)**:

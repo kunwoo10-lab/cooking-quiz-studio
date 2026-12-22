@@ -298,7 +298,10 @@ export function createRenderer3D(canvas, options = {}) {
     particle: trackGeo(new THREE.BoxGeometry(0.09, 0.09, 0.09)),
     // Chef parts
     chefTorso: trackGeo(new THREE.CylinderGeometry(0.20, 0.25, 0.48, 12)),
-    chefCollar: trackGeo(new THREE.TorusGeometry(0.17, 0.045, 6, 12)),
+    chefCollar: trackGeo(new THREE.TorusGeometry(0.195, 0.055, 6, 12)),
+    chefApron: trackGeo(new THREE.CylinderGeometry(0.232, 0.260, 0.24, 12)),
+    chefHatBand: trackGeo(new THREE.CylinderGeometry(0.168, 0.162, 0.058, 10)),
+    playerRing: trackGeo(new THREE.RingGeometry(0.30, 0.38, 20)),
     chefHead: trackGeo(new THREE.SphereGeometry(0.19, 12, 10)),
     chefEye: trackGeo(new THREE.SphereGeometry(0.03, 6, 6)),
     chefHatBase: trackGeo(new THREE.CylinderGeometry(0.16, 0.15, 0.14, 10)),
@@ -372,6 +375,14 @@ export function createRenderer3D(canvas, options = {}) {
     '#3B9A62': trackMat(new THREE.MeshLambertMaterial({ color: 0x3b9a62 })),
     '#E59A24': trackMat(new THREE.MeshLambertMaterial({ color: 0xe59a24 })),
     '#B84B84': trackMat(new THREE.MeshLambertMaterial({ color: 0xb84b84 })),
+  };
+
+  const playerRingMaterials = {
+    '#D95B38': trackMat(new THREE.MeshBasicMaterial({ color: 0xd95b38, transparent: true, opacity: 0.82, depthWrite: false })),
+    '#2D88C4': trackMat(new THREE.MeshBasicMaterial({ color: 0x2d88c4, transparent: true, opacity: 0.82, depthWrite: false })),
+    '#3B9A62': trackMat(new THREE.MeshBasicMaterial({ color: 0x3b9a62, transparent: true, opacity: 0.82, depthWrite: false })),
+    '#E59A24': trackMat(new THREE.MeshBasicMaterial({ color: 0xe59a24, transparent: true, opacity: 0.82, depthWrite: false })),
+    '#B84B84': trackMat(new THREE.MeshBasicMaterial({ color: 0xb84b84, transparent: true, opacity: 0.82, depthWrite: false })),
   };
 
   const particleMaterials = {
@@ -804,6 +815,13 @@ export function createRenderer3D(canvas, options = {}) {
     shadow.position.y = 0.015;
     root.add(shadow);
 
+    // Ground team-color ring (shown in multiplayer)
+    const playerRing = new THREE.Mesh(geo.playerRing, playerRingMaterials['#D95B38']);
+    playerRing.rotation.x = -Math.PI / 2;
+    playerRing.position.y = 0.020;
+    playerRing.visible = false;
+    root.add(playerRing);
+
     // Speed buff pulsing ring
     const speedRing = new THREE.Mesh(geo.speedRing, mat.speedRing);
     speedRing.rotation.x = -Math.PI / 2;
@@ -826,9 +844,11 @@ export function createRenderer3D(canvas, options = {}) {
     const body = new THREE.Group();
     const torso = new THREE.Mesh(geo.chefTorso, mat.chefWhite);
     torso.position.y = 0.28;
+    const apron = new THREE.Mesh(geo.chefApron, mat.chefCollar);
+    apron.position.y = 0.20;
     const collar = new THREE.Mesh(geo.chefCollar, mat.chefCollar);
     collar.rotation.x = Math.PI / 2;
-    collar.position.y = 0.51;
+    collar.position.y = 0.50;
     const head = new THREE.Mesh(geo.chefHead, mat.chefSkin);
     head.position.y = 0.67;
 
@@ -837,9 +857,11 @@ export function createRenderer3D(canvas, options = {}) {
     const eyeR = new THREE.Mesh(geo.chefEye, mat.chefInk);
     eyeR.position.set(0.17, 0.69, 0.07);
 
-    // Pleated chef hat (toque)
+    // Pleated chef hat (toque) with colored team band
     const hatBase = new THREE.Mesh(geo.chefHatBase, mat.chefWhite);
     hatBase.position.y = 0.86;
+    const hatBand = new THREE.Mesh(geo.chefHatBand, mat.chefCollar);
+    hatBand.position.y = 0.822;
     const puff1 = new THREE.Mesh(geo.chefHatPuff, mat.chefWhite);
     puff1.position.set(-0.08, 0.96, 0);
     const puff2 = new THREE.Mesh(geo.chefHatPuff, mat.chefWhite);
@@ -856,11 +878,11 @@ export function createRenderer3D(canvas, options = {}) {
     heldSlot.group.position.set(0.46, 0.48, 0);
     heldSlot.group.scale.set(0.9, 0.9, 0.9);
 
-    body.add(torso, collar, head, eyeL, eyeR, hatBase, puff1, puff2, puff3, arrow, heldSlot.group);
+    body.add(torso, apron, collar, head, eyeL, eyeR, hatBase, hatBand, puff1, puff2, puff3, arrow, heldSlot.group);
     root.add(body);
     scene.add(root);
 
-    rig = { root, body, collar, shadow, speedRing, stunHalo, heldSlot };
+    rig = { root, body, collar, apron, hatBand, playerRing, shadow, speedRing, stunHalo, heldSlot };
     chefRigs.set(id, rig);
     return rig;
   }
@@ -1522,7 +1544,17 @@ export function createRenderer3D(canvas, options = {}) {
       const rig = getOrCreateChefRig(id);
       rig.root.visible = true;
       rig.root.position.set(pl.x, 0, pl.y);
-      rig.collar.material = collarMaterials[pl.color] || mat.chefCollar;
+      const colorKey = String(pl.color || '#D95B38').trim().toUpperCase();
+      const accentMat = collarMaterials[colorKey] || mat.chefCollar;
+      rig.collar.material = accentMat;
+      rig.apron.material = accentMat;
+      rig.hatBand.material = accentMat;
+      const isLocal = id === state.localPlayerId;
+      rig.playerRing.visible = showNames;
+      if (showNames) {
+        rig.playerRing.material = playerRingMaterials[colorKey] || playerRingMaterials['#D95B38'];
+        rig.playerRing.scale.setScalar(isLocal ? 1.12 : 0.96);
+      }
       const isDashing = (pl.dashTimer || 0) > 0;
       const isStunned = (pl.stunTimer || 0) > 0;
       const bob = isDashing ? 0.06 : (pl.moving ? Math.abs(Math.sin(pl.walkPhase)) * 0.09 : Math.sin(animTime * 2.5) * 0.015);
@@ -1558,9 +1590,10 @@ export function createRenderer3D(canvas, options = {}) {
 
       if (showNames && pl.name && nameIdx < namePool.length) {
         const tag = namePool[nameIdx++];
-        tag.textContent = pl.name;
+        tag.textContent = isLocal ? `★ ${pl.name}` : pl.name;
         tag.style.borderColor = pl.color || '#D95B38';
-        projectToScreen(pl.x, 1.38 + bob, pl.y, tag, 1);
+        tag.classList.toggle('is-local', isLocal);
+        projectToScreen(pl.x, 1.42 + bob, pl.y, tag, 1);
       }
     }
 

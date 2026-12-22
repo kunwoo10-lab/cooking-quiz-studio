@@ -1185,8 +1185,9 @@ export function createRenderer2D(canvas) {
     drawFillRoundRect(ctx, x + 2, y + 2, s - 4, s - Math.max(8, s * 0.18), 4, '#8A674D');
   }
 
-  function drawPlayer(player) {
+  function drawPlayer(player, showName = false, isLocal = false) {
     const s = tileSize;
+    const chefColor = player.color || '#D95B38';
     const px = originX + player.x * s;
     const py = originY + player.y * s;
     const bob = player.moving ? Math.abs(Math.sin(player.walkPhase)) * s * 0.08 : Math.sin(animTime * 2.5) * 1.2;
@@ -1197,6 +1198,24 @@ export function createRenderer2D(canvas) {
     ctx.ellipse(px, py + s * 0.22, s * 0.3, s * 0.14, 0, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(46, 33, 27, 0.24)';
     ctx.fill();
+
+    // Multiplayer per-chef ground ring (highlights local player cleanly)
+    if (showName) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(px, py + s * 0.04, s * (isLocal ? 0.39 : 0.34), 0, Math.PI * 2);
+      if (isLocal) {
+        ctx.save();
+        ctx.globalAlpha = 0.16;
+        ctx.fillStyle = chefColor;
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.strokeStyle = chefColor;
+      ctx.lineWidth = isLocal ? 3.2 : 2.2;
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Dash motion afterimage trail
     if (player.dashTimer > 0) {
@@ -1255,13 +1274,13 @@ export function createRenderer2D(canvas) {
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
     ctx.lineWidth = 2.4;
-    ctx.strokeStyle = player.color || '#D95B38';
+    ctx.strokeStyle = chefColor;
     ctx.stroke();
 
     // Warm neckerchief accent
     ctx.beginPath();
-    ctx.arc(0, s * 0.02, s * 0.23, 0, Math.PI * 2);
-    ctx.fillStyle = player.color || '#D95B38';
+    ctx.arc(0, s * 0.02, s * 0.24, 0, Math.PI * 2);
+    ctx.fillStyle = chefColor;
     ctx.fill();
 
     // Head
@@ -1294,6 +1313,9 @@ export function createRenderer2D(canvas) {
     ctx.fill();
     ctx.stroke();
 
+    // Colored chef hat band for quick top-down team identification
+    drawFillRoundRect(ctx, hx - s * 0.16, hy + s * 0.04, s * 0.32, s * 0.075, s * 0.035, chefColor);
+
     ctx.restore();
 
     // Orbiting dizzy stars + emoji above stunned chef
@@ -1316,7 +1338,7 @@ export function createRenderer2D(canvas) {
       ctx.font = `${Math.max(14, Math.round(s * 0.3))}px sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('💫', px, py - bob - (player._showName ? s * 0.72 : s * 0.52));
+      ctx.fillText('💫', px, py - bob - (showName ? s * 0.72 : s * 0.52));
     }
 
     // Held item floating cleanly in front of chef
@@ -1327,21 +1349,23 @@ export function createRenderer2D(canvas) {
     }
 
     // Nickname badge in cooperative multiplayer mode
-    if (player._showName && player.name) {
+    if (showName && player.name) {
+      const label = isLocal ? `★ ${player.name}` : player.name;
       const ny = py - bob - s * 0.48;
       ctx.font = `700 ${Math.max(10, Math.round(s * 0.2))}px "Noto Sans KR", sans-serif`;
-      const tw = ctx.measureText(player.name).width;
-      const bw = tw + 14;
+      const tw = ctx.measureText(label).width;
+      const bw = tw + 16;
       const bh = Math.max(16, s * 0.28);
-      drawFillRoundRect(ctx, px - bw / 2, ny - bh / 2, bw, bh, bh / 2, 'rgba(46, 33, 27, 0.82)');
-      ctx.fillStyle = player.color || '#D95B38';
+      drawFillRoundRect(ctx, px - bw / 2, ny - bh / 2, bw, bh, bh / 2, 'rgba(46, 33, 27, 0.86)');
+      drawStrokeRoundRect(ctx, px - bw / 2, ny - bh / 2, bw, bh, bh / 2, chefColor, isLocal ? 2.2 : 1.4);
+      ctx.fillStyle = chefColor;
       ctx.beginPath();
       ctx.arc(px - bw / 2 + 7, ny, 3.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#FFF8EE';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(player.name, px + 3, ny + 0.5);
+      ctx.fillText(label, px + 3, ny + 0.5);
     }
   }
 
@@ -1603,8 +1627,7 @@ export function createRenderer2D(canvas) {
     const players = Object.values(state.players).sort((a, b) => a.y - b.y);
     const showNames = players.length > 1;
     for (const pl of players) {
-      pl._showName = showNames;
-      drawPlayer(pl);
+      drawPlayer(pl, showNames, pl.id === state.localPlayerId);
     }
 
     // 4.5. In-flight thrown items along parabolic arc
