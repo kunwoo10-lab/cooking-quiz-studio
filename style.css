@@ -2622,13 +2622,6 @@ body[data-input-mode="touch"][data-phase="playing"] #touch-controls {
   gap: 12px;
 }
 
-.pin-desc {
-  margin: -4px 0 2px;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--ink-muted);
-}
-
 .pin-dots {
   display: flex;
   align-items: center;

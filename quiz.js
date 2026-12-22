@@ -22,8 +22,8 @@ export const QUIZ_SCHEMA_VERSION = 'cooking-quiz-studio/v2';
 
 export const ACTIVE_UNITS_STORAGE_KEY = 'cqs_active_unit_ids_v1';
 export const CUSTOM_UNITS_STORAGE_KEY = 'cqs_custom_units_v1';
-export const ADMIN_PIN_STORAGE_KEY = 'cqs_admin_pin_v1';
-export const DEFAULT_ADMIN_PIN = '1234';
+export const ADMIN_PIN_STORAGE_KEY = 'cqs_admin_pin_v2';
+export const DEFAULT_ADMIN_PIN = '9294';
 export const SQUAD_ROOM_ALLOWED_KEY = 'cqs_allow_squad_room_v1';
 
 export const BUILTIN_UNIT_MANIFEST = [

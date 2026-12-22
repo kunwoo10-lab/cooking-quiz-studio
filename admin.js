@@ -2,7 +2,7 @@
  * Cooking Quiz Studio — Teacher Admin PIN Gate & Unit Selector Controller (`admin.js`).
  *
  * Manages:
- * - `#adminPinModal` (4-digit PIN gate, default `1234`, re-locks immediately on close)
+ * - `#adminPinModal` (4-digit PIN gate, re-locks immediately on close)
  * - `#adminPanelModal` (unit selection presets + multi-select checklist, JSON unit import,
  *   Question Studio launch, PIN change, and Confirm & Save to localStorage/store `activeUnitIds`)
  *

@@ -1,5 +1,20 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.7.2 업데이트 — 관리자 PIN 변경 및 힌트·안내 문구 제거 (`main`)
+
+- **관리자 PIN 기본값 변경 및 저장 키 갱신 (`quiz.js`)**:
+  - `ADMIN_PIN_STORAGE_KEY`를 `cqs_admin_pin_v2`로 올려 기존 기기에 저장된 구버전 기본값 대신 새 관리자 PIN이 즉시 적용되도록 변경.
+- **힌트 및 안내 문구 제거 (`index.html`, `style.css`, `admin.js`)**:
+  - `#adminPinModal` 내부 `.pin-desc` 안내·기본값 문구 삭제 및 미사용 `.pin-desc` CSS 규칙 제거.
+  - `#adminPanelModal`의 PIN 변경 영역(`.admin-pin-box`)에서 기본값 안내 문구 제거(`숫자 4자리`만 유지).
+  - `admin.js` 상단 주석에서 구 기본값 표기 제거.
+- **검증 결과**:
+  - `node --check *.js`: `SYNTAX_OK`, `rg` 잔여 힌트 검사: `RG_CLEAN`, PIN 단위 검사(`v2` 키·구 PIN 거부·새 PIN 통과·변경 저장): `PIN_UNIT_OK`.
+  - 회귀 단위 테스트: `patch_a_test.mjs` **8/8**, `patch_b_test.mjs` **7/7**, `qa_v461_test.mjs` **4/4**, `squad_v470_test.mjs` **4/4**, `bugfix_v471_test.mjs` **6/6 통과**.
+  - 헤드리스 Chrome(`1000×600`, 터치): `verify_squad_v470_chrome.mjs` **`CHROME_SQUAD_V470_OK`** (힌트/안내 부재·구 PIN 거부·새 PIN 해제 확인), `verify_bugfix_v471_chrome.mjs` **`CHROME_BUGFIX_V471_OK`**.
+
+---
+
 ## v4.7.1 업데이트 — 전반적 버그 정밀 점검 및 안정화 수정 (`main`)
 
 - **치명(Critical) 버그 수정 (`store.js`, `game.js`)**:
