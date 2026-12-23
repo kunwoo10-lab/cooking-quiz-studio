@@ -2956,11 +2956,47 @@ export function createFirebaseRtdbBackend(config = FIREBASE_CONFIG) {
     async runTransaction(path, updater) {
       await ensureInit();
       const txRef = dbMod.ref(db, path);
-      const res = await dbMod.runTransaction(txRef, (cur) => updater(cur));
-      return {
-        committed: res.committed,
-        value: res.snapshot.exists() ? res.snapshot.val() : null,
-      };
+      // Warm Firebase RTDB local cache via a brief onValue listener so cold paths
+      // (e.g. student joinRoom / squad host startRoomGame) never receive a speculative
+      // `null` on the first transaction pass and accidentally abort with `undefined`.
+      let warmUnsub = null;
+      try {
+        await new Promise((resolve, reject) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          }, 4000);
+          warmUnsub = dbMod.onValue(
+            txRef,
+            () => {
+              if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                resolve();
+              }
+            },
+            (err) => {
+              if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                reject(err);
+              }
+            },
+          );
+        });
+        const res = await dbMod.runTransaction(txRef, (cur) => updater(cur));
+        return {
+          committed: res.committed,
+          value: res.snapshot.exists() ? res.snapshot.val() : null,
+        };
+      } finally {
+        if (typeof warmUnsub === 'function') {
+          try { warmUnsub(); } catch { /* ignore */ }
+        }
+      }
     },
     subscribe(path, callback) {
       if (!db || !dbMod) return () => {};
