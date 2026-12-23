@@ -3088,6 +3088,7 @@ export function createCloudStore(options = {}) {
   let leaderTickInFlight = false;
   let lastSentPos = null;
   let lastPosSentAt = 0;
+  let lastWorldSig = null;
   let lastSyncWarnAt = 0;
   let permissionWarned = false;
   let dashCollisionInFlight = false;
@@ -3239,6 +3240,7 @@ export function createCloudStore(options = {}) {
       try { fn(); } catch { /* ignore */ }
     }
     unsubs = [];
+    lastWorldSig = null;
   }
 
   function getRoomSnapshot() {
@@ -3444,6 +3446,44 @@ export function createCloudStore(options = {}) {
     }
   }
 
+  function buildNonPositionGroupSig(rawGroup) {
+    if (!rawGroup || typeof rawGroup !== 'object') return '';
+    const playerMeta = {};
+    if (rawGroup.players && typeof rawGroup.players === 'object') {
+      for (const [uid, p] of Object.entries(rawGroup.players)) {
+        if (!p) continue;
+        playerMeta[uid] = [
+          p.name || '',
+          p.color || '',
+          p.online !== false,
+          p.heldItem || null,
+          Number(p.stunUntil) || 0,
+          Number(p.stunImmuneUntil) || 0,
+          Number(p.knockbackSeq) || 0,
+          Number(p.bonkCount) || 0,
+        ];
+      }
+    }
+    return JSON.stringify([
+      rawGroup.score || 0,
+      rawGroup.combo || 0,
+      rawGroup.maxCombo || 0,
+      rawGroup.servedCount || 0,
+      rawGroup.expiredCount || 0,
+      rawGroup.burntCount || 0,
+      rawGroup.washedCount || 0,
+      rawGroup.timeQuizUsed || 0,
+      rawGroup.groupTimeOffsetSec || 0,
+      rawGroup.lastTickAt || 0,
+      rawGroup.lastEvent?.id || '',
+      rawGroup.orders || null,
+      rawGroup.pendingDirtyPlates || null,
+      rawGroup.floorItems || null,
+      rawGroup.stations || null,
+      playerMeta,
+    ]);
+  }
+
   function syncRemotePlayersFast(rawPlayers) {
     if (!rawPlayers || typeof rawPlayers !== 'object') return;
     const now = serverNow();
@@ -3492,6 +3532,7 @@ export function createCloudStore(options = {}) {
         leaderTickInFlight = false;
         lastSentPos = null;
         lastPosSentAt = 0;
+        lastWorldSig = null;
         permissionWarned = false;
         state.phase = 'playing';
         state.paused = false;
@@ -5383,7 +5424,7 @@ export function createCloudStore(options = {}) {
       me.targetStationKey = findTargetStationKey(state, me);
       if (me.targetStationKey !== prevTarget) notify();
 
-      // Dirty-checked 20Hz (50ms) local position + velocity writes while moving, immediate on stop, 2s heartbeat
+      // Dirty-checked 12.5Hz (80ms) local position + velocity writes while moving (classroom Wi-Fi AP friendly), immediate on stop, 2s heartbeat
       posSyncAccum += dt;
       if (roomCode && myGroupId) {
         const px = Number(me.x.toFixed(3));
@@ -5401,7 +5442,7 @@ export function createCloudStore(options = {}) {
           || lastSentPos.mv !== mv;
         const justStopped = Boolean(lastSentPos && lastSentPos.mv && !mv);
         const needsHeartbeat = now - lastPosSentAt >= 2000;
-        if ((posChanged && posSyncAccum >= 0.05) || justStopped || needsHeartbeat) {
+        if ((posChanged && posSyncAccum >= 0.08) || justStopped || needsHeartbeat) {
           posSyncAccum = 0;
           lastSentPos = { x: px, y: py, fx, fy, mv };
           lastPosSentAt = now;
@@ -5439,11 +5480,11 @@ export function createCloudStore(options = {}) {
     }
 
     // Real-time remote teammate dead-reckoning + frame-rate-independent smoothing
-    const smoothAlpha = 1 - Math.exp(-18 * dt);
+    const smoothAlpha = 1 - Math.exp(-16 * dt);
     for (const [uid, pl] of Object.entries(state.players)) {
       if (uid === localUid) continue;
       if (typeof pl.targetX === 'number' && typeof pl.targetY === 'number') {
-        const netAgeSec = pl.lastNetAt ? clamp((now - pl.lastNetAt) / 1000, 0, 0.14) : 0;
+        const netAgeSec = pl.lastNetAt ? clamp((now - pl.lastNetAt) / 1000, 0, 0.16) : 0;
         const predX = pl.moving ? pl.targetX + (pl.netVx || 0) * netAgeSec : pl.targetX;
         const predY = pl.moving ? pl.targetY + (pl.netVy || 0) * netAgeSec : pl.targetY;
         const dx = predX - pl.x;
@@ -5577,6 +5618,13 @@ export function createCloudStore(options = {}) {
       backend.subscribe(`rooms/${targetCode}/groups/${targetGroupId}`, (grp) => {
         if (!grp) return;
         roomGroups[targetGroupId] = grp;
+        const worldSig = buildNonPositionGroupSig(grp);
+        if (state.phase === 'playing' && lastWorldSig !== null && worldSig === lastWorldSig) {
+          // Position-only update: skip heavy parseLayout/deepClone/HUD DOM sync
+          syncRemotePlayersFast(grp.players);
+          return;
+        }
+        lastWorldSig = worldSig;
         syncLocalWorldFromGroup(grp);
         notify();
         if (state.phase !== 'playing') {
