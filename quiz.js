@@ -36,57 +36,12 @@ export const DEFAULT_ACTIVE_UNIT_IDS = [...SOCIAL_UNIT_IDS];
 
 const SAMPLE_QUESTIONS = [
   {
-    id: 's01',
-    category: '과학',
-    question: '지구에서 태양빛이 표면까지 도달하는 데 걸리는 시간은 대략 얼마일까요?',
-    choices: ['약 8분', '약 8초', '약 1시간', '약 24시간'],
-    answerIndex: 0,
-    explanation: '태양과 지구 사이 거리는 약 1억 5천만 km이고, 빛의 속도로 달리면 약 8분 20초가 걸립니다.',
-    image: '',
-  },
-  {
-    id: 's02',
-    category: '지리',
-    question: '대한민국에서 면적이 가장 넓은 섬은 어디일까요?',
-    choices: ['거제도', '진도', '제주도', '강화도'],
-    answerIndex: 2,
-    explanation: '제주도는 면적 약 1,850km²로 우리나라에서 가장 큰 섬이며 화산 활동으로 만들어졌습니다.',
-    image: '',
-  },
-  {
     id: 's03',
-    category: '생활과학',
+    category: '주방 위생',
     question: '날고기를 썬 도마와 칼로 바로 생채소를 썰면 생기기 쉬운 위생 위험은?',
     choices: ['갈변 현상', '교차 오염', '수분 증발', '열전도'],
     answerIndex: 1,
     explanation: '식중독균이 다른 식재료로 옮겨가는 교차 오염을 막으려면 용도별로 도마를 분리하거나 세척해야 합니다.',
-    image: '',
-  },
-  {
-    id: 's04',
-    category: '수학',
-    question: '정삼각형의 한 내각의 크기는 몇 도일까요?',
-    choices: ['45°', '60°', '90°', '120°'],
-    answerIndex: 1,
-    explanation: '삼각형 내각의 합은 180°이고, 정삼각형은 세 각이 모두 같으므로 180° ÷ 3 = 60°입니다.',
-    image: '',
-  },
-  {
-    id: 's05',
-    category: '역사',
-    question: '훈민정음을 창제하고 반포한 조선의 임금은 누구일까요?',
-    choices: ['태조', '세종대왕', '정조', '영조'],
-    answerIndex: 1,
-    explanation: '세종대왕은 백성들이 글을 쉽게 익히고 쓸 수 있도록 1443년에 훈민정음을 창제했습니다.',
-    image: '',
-  },
-  {
-    id: 's06',
-    category: '자연',
-    question: '식물이 햇빛을 이용해 이산화탄소와 물로 양분과 산소를 만드는 작용은?',
-    choices: ['광합성', '호흡', '증발', '응결'],
-    answerIndex: 0,
-    explanation: '잎의 엽록체에서 일어나는 광합성 덕분에 산소가 만들어지고 식물이 스스로 에너지를 얻습니다.',
     image: '',
   },
   {
@@ -100,7 +55,7 @@ const SAMPLE_QUESTIONS = [
   },
   {
     id: 's08',
-    category: '안전',
+    category: '주방 안전',
     question: '프라이팬의 기름에 불이 붙었을 때 절대 하면 안 되는 행동은?',
     choices: ['불을 끄고 뚜껑을 덮는다', '전용 소화기를 쓴다', '물을 붓는다', '젖은 큰 수건으로 덮는다'],
     answerIndex: 2,
@@ -108,35 +63,201 @@ const SAMPLE_QUESTIONS = [
     image: '',
   },
   {
-    id: 's09',
-    category: '국어',
-    question: '다음 중 "가는 말이 고와야 오는 말이 곱다"와 뜻이 가장 가까운 말은?',
-    choices: [
-      '먼저 배려하면 좋은 답이 돌아온다',
-      '시간은 금처럼 아껴 써야 한다',
-      '작은 일도 꾸준히 하면 이뤄진다',
-      '서두르면 실수가 생기기 쉽다',
-    ],
-    answerIndex: 0,
-    explanation: '내가 남에게 좋게 말하고 행동해야 상대방도 나에게 좋게 대한다는 뜻의 속담입니다.',
-    image: '',
-  },
-  {
     id: 's10',
-    category: '감각·과학',
+    category: '요리 과학',
     question: '혀와 뇌가 느끼는 5가지 기본 맛에 포함되지 않는 것은?',
     choices: ['단맛', '감칠맛(우마미)', '신맛', '매운맛'],
     answerIndex: 3,
     explanation: '매운맛은 미각이 아니라 혀의 통증 수용체가 자극받아 느끼는 통각입니다.',
     image: '',
   },
+  {
+    id: 'c01',
+    category: '주방 위생',
+    question: '요리하기 전 비누로 손을 씻을 때 권장되는 시간은?',
+    choices: ['5초', '10초', '30초 이상', '5분 이상'],
+    answerIndex: 2,
+    explanation: '손바닥·손등·손가락 사이·손톱 밑까지 30초 이상 꼼꼼히 씻어야 식중독균을 줄일 수 있어요.',
+    image: '',
+  },
+  {
+    id: 'c02',
+    category: '식재료',
+    question: '깎아 놓은 사과가 공기와 만나 갈색으로 변하는 것을 막기 위해 담가 두면 좋은 것은?',
+    choices: ['뜨거운 물', '소금물이나 레몬물', '식용유', '간장'],
+    answerIndex: 1,
+    explanation: '소금물이나 레몬즙의 비타민 C가 공기와 만나는 산화 속도를 늦춰 갈변을 막아 줘요.',
+    image: '',
+  },
+  {
+    id: 'c03',
+    category: '조리 원리',
+    question: '파스타 면을 삶을 때 끓는 물에 소금을 넣는 가장 큰 이유는?',
+    choices: ['면이 빨갛게 변하게 하려고', '면에 간이 배고 맛이 살아나게 하려고', '냄비가 타지 않게 하려고', '면이 서로 뭉치게 하려고'],
+    answerIndex: 1,
+    explanation: '소금물에서 면을 삶으면 면 속까지 은은하게 간이 배어 소스와 더 잘 어우러져요.',
+    image: '',
+  },
+  {
+    id: 'c04',
+    category: '주방 안전',
+    question: '전자레인지에 절대 넣으면 안 되는 것은?',
+    choices: ['유리 그릇', '도자기 접시', '알루미늄 포일(은박지)', '전자레인지용 플라스틱 용기'],
+    answerIndex: 2,
+    explanation: '금속인 은박지는 전자파를 반사해 불꽃(스파크)과 화재를 일으킬 수 있어요.',
+    image: '',
+  },
+  {
+    id: 'c05',
+    category: '영양',
+    question: '당근, 시금치, 토마토 같은 채소와 과일에 풍부하며 몸의 기능을 조절해 주는 영양소는?',
+    choices: ['비타민', '탄수화물', '지방', '단백질'],
+    answerIndex: 0,
+    explanation: '비타민은 우리 몸의 면역력을 높이고 피로를 푸는 등 신체 기능을 원활하게 도와줘요.',
+    image: '',
+  },
+  {
+    id: 'c06',
+    category: '식재료',
+    question: '싹이 나거나 껍질이 초록색으로 변한 감자에 들어 있어 배탈을 일으킬 수 있는 성분은?',
+    choices: ['칼슘', '솔라닌', '유산균', '글루텐'],
+    answerIndex: 1,
+    explanation: '감자의 싹과 초록색 부분에는 솔라닌이라는 독성 물질이 있으므로 도려내고 요리해야 해요.',
+    image: '',
+  },
+  {
+    id: 'c07',
+    category: '조리법',
+    question: '재료를 물에 직접 담그거나 기름에 튀기지 않고 뜨거운 수증기로 익히는 조리법은?',
+    choices: ['볶기', '튀기기', '찌기(찜)', '굽기'],
+    answerIndex: 2,
+    explanation: '찌기는 수증기 열로 익히기 때문에 기름기가 적고 재료 본연의 맛과 영양을 지키기 좋아요.',
+    image: '',
+  },
+  {
+    id: 'c08',
+    category: '식재료 보관',
+    question: '달걀을 냉장고에 보관할 때 신선도를 유지하는 가장 좋은 방법은?',
+    choices: ['물로 깨끗이 씻어서 둔다', '씻지 않고 뾰족한 쪽이 아래로 가게 둔다', '껍질을 깨서 그릇에 둔다', '햇볕이 잘 드는 창가에 둔다'],
+    answerIndex: 1,
+    explanation: '껍질의 천연 보호막이 벗겨지지 않게 씻지 말고, 공기주머니가 있는 둥근 쪽을 위로 두면 오래 신선해요.',
+    image: '',
+  },
+  {
+    id: 'c09',
+    category: '조리 원리',
+    question: '양파를 칼로 썰 때 눈이 맵고 눈물이 나는 이유는?',
+    choices: ['양파가 너무 차가워서', '양파 세포가 깨지며 매운 가스(황 성분)가 나와서', '칼이 무거워서', '양파에 소금이 많아서'],
+    answerIndex: 1,
+    explanation: '양파를 자르면 황 화합물이 공기 중으로 퍼져 눈 점막을 자극하기 때문에 눈물이 나요.',
+    image: '',
+  },
+  {
+    id: 'c10',
+    category: '식재료',
+    question: '토마토를 생으로 먹을 때보다 기름에 볶거나 익혀 먹으면 몸에 더 잘 흡수되는 붉은 영양소는?',
+    choices: ['라이코펜', '철분', '칼륨', '카페인'],
+    answerIndex: 0,
+    explanation: '토마토의 붉은 색소인 라이코펜은 열을 가하고 기름과 함께 먹을 때 체내 흡수율이 높아져요.',
+    image: '',
+  },
+  {
+    id: 'c11',
+    category: '조리 용어',
+    question: '믹서기 등으로 토마토나 채소를 곱게 갈아 걸쭉하게 만든 것을 무엇이라고 할까요?',
+    choices: ['토스트', '퓨레', '반죽', '튀김옷'],
+    answerIndex: 1,
+    explanation: '퓨레(Purée)는 채소나 과일을 부드럽게 갈아 걸쭉하게 만든 상태로, 수프나 소스의 기본이 돼요.',
+    image: '',
+  },
+  {
+    id: 'c12',
+    category: '발효 음식',
+    question: '우유에 유산균을 넣어 발효시켜 만든 음식은?',
+    choices: ['두부', '요구르트(요거트)', '국수', '식혜'],
+    answerIndex: 1,
+    explanation: '우유 속 당분을 유산균이 발효시키면 새콤하고 부드러운 요구르트가 만들어져요.',
+    image: '',
+  },
+  {
+    id: 'c13',
+    category: '주방 안전',
+    question: '끓고 있는 뜨거운 냄비 뚜껑을 열 때 화상을 막기 위한 올바른 방법은?',
+    choices: ['얼굴을 가까이 대고 연다', '내 몸 반대쪽(바깥쪽)으로 기울여 연다', '뚜껑을 바닥에 던진다', '찬물을 뚜껑 위에 붓는다'],
+    answerIndex: 1,
+    explanation: '뚜껑의 먼 쪽부터 바깥으로 열어 뜨거운 수증기가 얼굴과 손으로 올라오지 않게 해야 해요.',
+    image: '',
+  },
+  {
+    id: 'c14',
+    category: '조리 원리',
+    question: '스테이크나 빵을 구울 때 겉면이 노릇노릇한 갈색으로 변하며 고소한 향이 나는 현상은?',
+    choices: ['증발 현상', '마이야르 반응', '광합성', '응결 현상'],
+    answerIndex: 1,
+    explanation: '높은 온도에서 단백질과 당이 만나 색이 갈색으로 변하고 구수한 풍미가 생기는 것을 마이야르 반응이라고 해요.',
+    image: '',
+  },
+  {
+    id: 'c15',
+    category: '주방 위생',
+    question: '다 먹지 못한 뜨거운 국이나 찌개를 냉장고에 보관할 때 가장 올바른 방법은?',
+    choices: ['펄펄 끓을 때 바로 넣는다', '한 김 식힌 뒤 밀폐 용기에 담아 넣는다', '뚜껑을 연 채로 넣는다', '하루 종일 식탁에 두었다 넣는다'],
+    answerIndex: 1,
+    explanation: '뜨거운 채로 넣으면 냉장고 온도가 올라 다른 음식이 상할 수 있어, 식힌 뒤 밀폐해 보관해야 해요.',
+    image: '',
+  },
+  {
+    id: 'c16',
+    category: '세계 음식',
+    question: '얇게 편 밀가루 반죽 위에 토마토소스와 치즈 등을 올려 화덕에 구워 먹는 이탈리아 대표 음식은?',
+    choices: ['타코', '피자', '카레', '초밥'],
+    answerIndex: 1,
+    explanation: '피자는 이탈리아 나폴리에서 발전해 전 세계 사람들이 즐기는 대표적인 화덕 요리예요.',
+    image: '',
+  },
+  {
+    id: 'c17',
+    category: '영양',
+    question: '우리 몸의 근육을 만들고 성장하는 데 꼭 필요한 단백질이 특히 많이 들어 있는 식품 묶음은?',
+    choices: ['사탕·초콜릿·탄산음료', '고기·생선·달걀·콩', '소금·설탕·식초', '물·얼음·탄산수'],
+    answerIndex: 1,
+    explanation: '고기, 생선, 달걀, 콩·두부 등은 성장기 어린이의 근육과 뼈를 튼튼하게 해 주는 대표 단백질 식품이에요.',
+    image: '',
+  },
+  {
+    id: 'c18',
+    category: '식재료',
+    question: '상한 음식을 먹지 않기 위해 식품 포장에서 확인하는, 먹어도 안전한 기한을 뜻하는 말은?',
+    choices: ['제조번호', '소비기한', '보관온도', '원산지'],
+    answerIndex: 1,
+    explanation: '우리나라는 식품의 안전한 섭취 기한을 정확히 알 수 있도록 소비기한 표시제를 사용하고 있어요.',
+    image: '',
+  },
+  {
+    id: 'c19',
+    category: '조리 원리',
+    question: '밥을 짓기 전에 씻은 쌀을 물에 잠시 불리는 가장 큰 이유는?',
+    choices: ['쌀의 색을 바꾸려고', '쌀알 속까지 물이 스며들어 밥이 고르게 잘 익게 하려고', '밥솥 전기를 아끼려고', '쌀을 딱딱하게 만들려고'],
+    answerIndex: 1,
+    explanation: '쌀을 불리면 수분이 속까지 고르게 퍼져 설익지 않고 부드럽고 찰진 밥이 완성돼요.',
+    image: '',
+  },
+  {
+    id: 'c20',
+    category: '주방 위생',
+    question: '설거지를 마친 수세미와 행주를 세균 번식 없이 깨끗하게 관리하는 방법은?',
+    choices: ['물에 푹 담가 둔다', '물기를 꼭 짜서 바람이 잘 통하는 곳에서 말린다', '비닐봉지에 밀봉해 둔다', '싱크대 바닥에 펼쳐 둔다'],
+    answerIndex: 1,
+    explanation: '세균은 축축하고 따뜻한 곳에서 빠르게 번식하므로 물기를 꼭 짜서 건조하게 말려야 해요.',
+    image: '',
+  },
 ];
 
 export const DEFAULT_SAMPLE_SET = {
   id: SAMPLE_SET_ID,
-  title: '기본 샘플 · 일반 상식 & 기초 퀴즈',
+  title: '요리 상식 · 주방 안전 & 식재료 퀴즈',
   builtIn: true,
-  updatedAt: '2026-12-20T00:00:00.000Z',
+  updatedAt: '2026-12-23T08:00:00.000Z',
   questions: SAMPLE_QUESTIONS,
 };
 
@@ -303,8 +424,11 @@ export function loadQuizLibrary() {
       .filter((s) => s && typeof s === 'object' && Array.isArray(s.questions) && s.questions.length > 0)
       .map((s) => normalizeQuizSet(s));
   }
-  if (!sets.some((s) => s.id === SAMPLE_SET_ID)) {
+  const sampleIdx = sets.findIndex((s) => s.id === SAMPLE_SET_ID);
+  if (sampleIdx === -1) {
     sets.unshift(cloneSampleSet());
+  } else if (sets[sampleIdx].builtIn !== false && String(sets[sampleIdx].updatedAt || '') < DEFAULT_SAMPLE_SET.updatedAt) {
+    sets[sampleIdx] = cloneSampleSet();
   }
   const savedActiveId = safeReadStorage(ACTIVE_SET_STORAGE_KEY, SAMPLE_SET_ID);
   const activeSetId = sets.some((s) => s.id === savedActiveId) ? savedActiveId : sets[0].id;
@@ -900,8 +1024,8 @@ export function getAllQuizUnits() {
   const sampleSet = lib.sets.find((s) => s.id === SAMPLE_SET_ID) || cloneSampleSet();
   list.push({
     id: SAMPLE_SET_ID,
-    shortLabel: '기존 퀴즈(요리·상식)',
-    title: sampleSet.title || '기존 샘플 · 일반 상식 & 기초 퀴즈',
+    shortLabel: '요리 상식',
+    title: sampleSet.title || '요리 상식 · 주방 안전 & 식재료 퀴즈',
     subject: '기초·요리',
     grade: '',
     unitNumber: null,
@@ -990,7 +1114,7 @@ export function formatActiveUnitsBadge(unitIds) {
     if (found) return found.shortLabel;
     const m = BUILTIN_UNIT_MANIFEST.find((item) => item.id === id);
     if (m) return m.shortLabel;
-    if (id === SAMPLE_SET_ID) return '기존 퀴즈(요리·상식)';
+    if (id === SAMPLE_SET_ID) return '요리 상식';
     return id;
   });
   return labels.join(' · ');

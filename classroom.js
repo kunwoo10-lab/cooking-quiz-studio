@@ -116,6 +116,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   const squadNickInput = document.getElementById('class-squad-nick');
   const squadGroupNameInput = document.getElementById('class-squad-group-name');
   const squadCapBtns = Array.from(document.querySelectorAll('#class-squad-max-group .squad-cap-btn'));
+  const squadQuizBtns = Array.from(document.querySelectorAll('#class-squad-quiz-group .squad-cap-btn'));
   const squadUnitBadge = document.getElementById('class-squad-unit-badge');
   const btnCreateSquad = document.getElementById('btn-class-create-squad');
   const btnCreateSquadDemo = document.getElementById('btn-class-create-squad-demo');
@@ -199,6 +200,8 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   let squadCreateBusy = false;
   let lookupBusy = false;
   let selectedSquadMax = 4;
+  const SQUAD_QUIZ_OPTIONS = ['social_5_2_unit1', 'social_5_2_unit2', 'social_5_2_unit3', 'sample-general-10'];
+  let selectedSquadQuizId = 'social_5_2_unit1';
   let closingRoom = false;
   let renderedInlineQrCode = '';
   const demoSharedRoot = { data: {}, watchers: new Set(), connWatchers: new Set(), connected: true, uidSeq: 0 };
@@ -224,6 +227,26 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     }
     if (squadLockedNotice) squadLockedNotice.classList.toggle('hidden', allowed);
     if (squadFormWrap) squadFormWrap.classList.toggle('hidden', !allowed);
+    if (squadQuizBtns.length > 0) {
+      const units = getAllQuizUnits();
+      const unitMap = new Map(units.map((u) => [u.id, u]));
+      for (const btn of squadQuizBtns) {
+        const uid = btn.dataset.unit;
+        const unit = unitMap.get(uid);
+        const baseLabel = uid === 'social_5_2_unit1'
+          ? '1단원'
+          : uid === 'social_5_2_unit2'
+            ? '2단원'
+            : uid === 'social_5_2_unit3'
+              ? '3단원'
+              : '요리 상식';
+        const cnt = unit?.questions?.length || 0;
+        btn.textContent = cnt > 0 ? `${baseLabel} (${cnt})` : baseLabel;
+        const active = uid === selectedSquadQuizId;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
+    }
     if (squadUnitBadge) {
       const activeIds = loadActiveUnitIds();
       const activeSet = getQuizSetForUnits(activeIds);
@@ -245,27 +268,34 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   }
 
   function populateQuizSets() {
-    const activeIds = loadActiveUnitIds();
-    const activeSet = getQuizSetForUnits(activeIds);
     const units = getAllQuizUnits();
+    const unitMap = new Map(units.map((u) => [u.id, u]));
     quizSetSelect.innerHTML = '';
 
-    const activeOpt = document.createElement('option');
-    activeOpt.value = '__active__';
-    activeOpt.textContent = `현재 확정 단원 · ${formatActiveUnitsBadge(activeIds)} (${activeSet.questions.length}문항)`;
-    activeOpt.selected = true;
-    quizSetSelect.appendChild(activeOpt);
+    // Core 4 multiplayer quiz choices: 1단원, 2단원, 3단원, 요리 상식
+    const coreIds = ['social_5_2_unit1', 'social_5_2_unit2', 'social_5_2_unit3', 'sample-general-10'];
+    const added = new Set();
+    for (const id of coreIds) {
+      const u = unitMap.get(id);
+      if (!u) continue;
+      added.add(id);
+      const opt = document.createElement('option');
+      opt.value = `unit:${u.id}`;
+      opt.textContent = `${u.shortLabel} · ${u.title} (${u.questions.length}문항)`;
+      quizSetSelect.appendChild(opt);
+    }
 
-    const hasAllSocial = SOCIAL_UNIT_IDS.every((id) => units.some((u) => u.id === id));
+    const hasAllSocial = SOCIAL_UNIT_IDS.every((id) => unitMap.has(id));
     if (hasAllSocial) {
       const socialSet = getQuizSetForUnits(SOCIAL_UNIT_IDS);
       const socialOpt = document.createElement('option');
       socialOpt.value = '__social_all__';
-      socialOpt.textContent = `5-2 사회 1~3단원 전체(혼합) (${socialSet.questions.length}문항)`;
+      socialOpt.textContent = `1~3단원 전체 혼합 (${socialSet.questions.length}문항)`;
       quizSetSelect.appendChild(socialOpt);
     }
 
     for (const u of units) {
+      if (added.has(u.id)) continue;
       const opt = document.createElement('option');
       opt.value = `unit:${u.id}`;
       opt.textContent = `${u.shortLabel} · ${u.title} (${u.questions.length}문항)`;
@@ -1023,7 +1053,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     try {
       setStatus(useDemo ? '로컬 데모 모둠방을 준비하는 중...' : '소규모 모둠방을 생성하는 중...', 'info');
       await initQuizUnits();
-      const activeUnitIds = loadActiveUnitIds();
+      const activeUnitIds = [selectedSquadQuizId];
       let chosenSet = getQuizSetForUnits(activeUnitIds);
       if (!chosenSet || !Array.isArray(chosenSet.questions) || chosenSet.questions.length === 0) {
         const lib = loadQuizLibrary();
@@ -1070,6 +1100,19 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
       if (![2, 3, 4].includes(cap)) return;
       selectedSquadMax = cap;
       for (const b of squadCapBtns) {
+        const active = b === btn;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', String(active));
+      }
+    });
+  }
+
+  for (const btn of squadQuizBtns) {
+    btn.addEventListener('click', () => {
+      const unitId = btn.dataset.unit;
+      if (!SQUAD_QUIZ_OPTIONS.includes(unitId)) return;
+      selectedSquadQuizId = unitId;
+      for (const b of squadQuizBtns) {
         const active = b === btn;
         b.classList.toggle('active', active);
         b.setAttribute('aria-pressed', String(active));
