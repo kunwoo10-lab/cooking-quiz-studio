@@ -3366,8 +3366,11 @@ export function createCloudStore(options = {}) {
           color: p.color || prev.color,
           online: p.online !== false,
           heldItem: p.heldItem,
-          targetX: p.x,
-          targetY: p.y,
+          targetX: Number.isFinite(Number(p.x)) ? Number(p.x) : prev.targetX,
+          targetY: Number.isFinite(Number(p.y)) ? Number(p.y) : prev.targetY,
+          netVx: Number.isFinite(Number(p.vx)) ? Number(p.vx) : 0,
+          netVy: Number.isFinite(Number(p.vy)) ? Number(p.vy) : 0,
+          lastNetAt: now,
           facingX: p.facingX ?? prev.facingX,
           facingY: p.facingY ?? prev.facingY,
           moving: Boolean(p.moving),
@@ -3384,8 +3387,11 @@ export function createCloudStore(options = {}) {
           online: p.online !== false,
           facingX: p.facingX ?? 0,
           facingY: p.facingY ?? -1,
-          targetX: p.x,
-          targetY: p.y,
+          targetX: Number(p.x) || parsedBase.spawn.x,
+          targetY: Number(p.y) || parsedBase.spawn.y,
+          netVx: Number.isFinite(Number(p.vx)) ? Number(p.vx) : 0,
+          netVy: Number.isFinite(Number(p.vy)) ? Number(p.vy) : 0,
+          lastNetAt: now,
           heldItem: p.heldItem,
           stunUntil: remoteStunUntil,
           stunImmuneUntil: remoteImmuneUntil,
@@ -3435,6 +3441,28 @@ export function createCloudStore(options = {}) {
           pendingCatchTimers.add(tid);
         }
       }
+    }
+  }
+
+  function syncRemotePlayersFast(rawPlayers) {
+    if (!rawPlayers || typeof rawPlayers !== 'object') return;
+    const now = serverNow();
+    const existing = state.players || {};
+    for (const [uid, p] of Object.entries(rawPlayers)) {
+      if (!p || uid === localUid) continue;
+      const prev = existing[uid];
+      if (!prev) continue;
+      const nx = Number(p.x);
+      const ny = Number(p.y);
+      if (Number.isFinite(nx)) prev.targetX = nx;
+      if (Number.isFinite(ny)) prev.targetY = ny;
+      prev.netVx = Number.isFinite(Number(p.vx)) ? Number(p.vx) : 0;
+      prev.netVy = Number.isFinite(Number(p.vy)) ? Number(p.vy) : 0;
+      prev.lastNetAt = now;
+      if (Number.isFinite(Number(p.facingX))) prev.facingX = Number(p.facingX);
+      if (Number.isFinite(Number(p.facingY))) prev.facingY = Number(p.facingY);
+      prev.moving = Boolean(p.moving);
+      prev.online = p.online !== false;
     }
   }
 
@@ -5242,6 +5270,8 @@ export function createCloudStore(options = {}) {
     // Move local chef smoothly at 60Hz (with dash burst, cooldown & stun handling)
     const me = state.players[localUid];
     if (me && !inCountdown && !state.activeQuiz) {
+      const prevMeX = me.x;
+      const prevMeY = me.y;
       if (me.speedBuffTimer > 0) {
         const prevTenth = Math.ceil(me.speedBuffTimer * 10);
         me.speedBuffTimer = Math.max(0, me.speedBuffTimer - dt);
@@ -5353,7 +5383,7 @@ export function createCloudStore(options = {}) {
       me.targetStationKey = findTargetStationKey(state, me);
       if (me.targetStationKey !== prevTarget) notify();
 
-      // Dirty-checked throttled local position writes (~90ms when moving, immediate on stop, 2s heartbeat)
+      // Dirty-checked 20Hz (50ms) local position + velocity writes while moving, immediate on stop, 2s heartbeat
       posSyncAccum += dt;
       if (roomCode && myGroupId) {
         const px = Number(me.x.toFixed(3));
@@ -5361,6 +5391,8 @@ export function createCloudStore(options = {}) {
         const fx = Number(me.facingX.toFixed(2));
         const fy = Number(me.facingY.toFixed(2));
         const mv = Boolean(me.moving);
+        const vx = mv && dt > 0 ? Number(clamp((me.x - prevMeX) / dt, -14, 14).toFixed(2)) : 0;
+        const vy = mv && dt > 0 ? Number(clamp((me.y - prevMeY) / dt, -14, 14).toFixed(2)) : 0;
         const posChanged = !lastSentPos
           || lastSentPos.x !== px
           || lastSentPos.y !== py
@@ -5369,13 +5401,15 @@ export function createCloudStore(options = {}) {
           || lastSentPos.mv !== mv;
         const justStopped = Boolean(lastSentPos && lastSentPos.mv && !mv);
         const needsHeartbeat = now - lastPosSentAt >= 2000;
-        if ((posChanged && posSyncAccum >= 0.09) || justStopped || needsHeartbeat) {
+        if ((posChanged && posSyncAccum >= 0.05) || justStopped || needsHeartbeat) {
           posSyncAccum = 0;
           lastSentPos = { x: px, y: py, fx, fy, mv };
           lastPosSentAt = now;
           backend.update(`rooms/${roomCode}/groups/${myGroupId}/players/${localUid}`, {
             x: px,
             y: py,
+            vx,
+            vy,
             facingX: fx,
             facingY: fy,
             moving: mv,
@@ -5404,13 +5438,25 @@ export function createCloudStore(options = {}) {
       }
     }
 
-    // Interpolate remote teammates smoothly
+    // Real-time remote teammate dead-reckoning + frame-rate-independent smoothing
+    const smoothAlpha = 1 - Math.exp(-18 * dt);
     for (const [uid, pl] of Object.entries(state.players)) {
       if (uid === localUid) continue;
       if (typeof pl.targetX === 'number' && typeof pl.targetY === 'number') {
-        pl.x += (pl.targetX - pl.x) * Math.min(1, dt * 12);
-        pl.y += (pl.targetY - pl.y) * Math.min(1, dt * 12);
-        if (pl.moving) pl.walkPhase += dt * 10;
+        const netAgeSec = pl.lastNetAt ? clamp((now - pl.lastNetAt) / 1000, 0, 0.14) : 0;
+        const predX = pl.moving ? pl.targetX + (pl.netVx || 0) * netAgeSec : pl.targetX;
+        const predY = pl.moving ? pl.targetY + (pl.netVy || 0) * netAgeSec : pl.targetY;
+        const dx = predX - pl.x;
+        const dy = predY - pl.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 2.5) {
+          pl.x = pl.targetX;
+          pl.y = pl.targetY;
+        } else {
+          pl.x += dx * smoothAlpha;
+          pl.y += dy * smoothAlpha;
+        }
+        if (pl.moving || dist > 0.04) pl.walkPhase += dt * 11;
       }
     }
 
@@ -5521,12 +5567,21 @@ export function createCloudStore(options = {}) {
           notify();
         }
       }),
+      backend.subscribe(`rooms/${targetCode}/groups/${targetGroupId}/players`, (playersMap) => {
+        if (!playersMap) return;
+        if (roomGroups[targetGroupId]) {
+          roomGroups[targetGroupId].players = playersMap;
+        }
+        syncRemotePlayersFast(playersMap);
+      }),
       backend.subscribe(`rooms/${targetCode}/groups/${targetGroupId}`, (grp) => {
         if (!grp) return;
         roomGroups[targetGroupId] = grp;
         syncLocalWorldFromGroup(grp);
         notify();
-        notifyRoom();
+        if (state.phase !== 'playing') {
+          notifyRoom();
+        }
       }),
     );
   }
