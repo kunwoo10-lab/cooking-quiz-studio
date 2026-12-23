@@ -104,6 +104,10 @@
 
         <!-- Top-right: Strictly separated utility controls -->
         <nav id="top-utility-controls" aria-label="상단 메뉴">
+          <button id="btn-recipe-hud" type="button" class="utility-btn utility-btn-recipe" title="레시피 도감 보기 (B)">
+            <span class="utility-icon" aria-hidden="true">📖</span>
+            <span>레시피</span>
+          </button>
           <button id="btn-settings" type="button" class="utility-btn">
             <span class="utility-icon" aria-hidden="true">⚙</span>
             <span>설정</span>
@@ -124,6 +128,7 @@
       <!-- Bottom-center held item & feedback toast -->
       <div id="bottom-info">
         <div id="toast-banner" class="hidden" role="status" aria-live="polite"></div>
+        <div id="mixer-guide-banner" class="puree-info-box mixer-guide-banner hidden" role="status" aria-live="polite">💡 <strong>퓨레(Purée)란?</strong> 토마토나 딸기를 🌀믹서에 넣고 곱게 갈아 걸쭉하게 만든 재료예요!</div>
         <div id="held-status">
           <span class="held-label">들고 있는 것</span>
           <strong id="held-text">빈 손</strong>
@@ -135,6 +140,7 @@
           <span><kbd>Q</kbd> 던지기</span>
           <span><kbd>R</kbd> 주문</span>
           <span><kbd>T</kbd> 시간퀴즈</span>
+          <span><kbd>B</kbd> 레시피</span>
         </div>
       </div>
 
@@ -218,7 +224,8 @@
           <button id="btn-start" type="button" class="primary-btn">1인 영업 시작</button>
           <button id="btn-open-classroom" type="button" class="coop-btn">학급방 (모둠 협동)</button>
           <button id="btn-open-ranking" type="button" class="gold-btn">🏆 팀 랭킹</button>
-          <button id="btn-how-to" type="button" class="secondary-btn">설정 &amp; 레시피</button>
+          <button id="btn-recipe-title" type="button" class="accent-btn">📖 레시피</button>
+          <button id="btn-how-to" type="button" class="secondary-btn">⚙ 설정</button>
         </div>
 
         <div class="title-meta">
@@ -440,8 +447,28 @@
 
         <div id="settings-panel-recipes" class="settings-panel hidden">
           <h3 class="section-subtitle">메뉴 레시피 (6종)</h3>
+          <div class="puree-info-box" role="note">
+            💡 <strong>퓨레(Purée)란?</strong> 토마토나 딸기를 🌀믹서에 넣고 곱게 갈아 걸쭉하게 만든 재료예요!
+          </div>
           <div id="recipe-guide-grid" class="recipe-guide-grid"></div>
         </div>
+      </div>
+    </section>
+
+    <!-- Recipe Book Modal -->
+    <section id="recipeBookModal" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="recipe-book-title">
+      <div class="modal-card recipe-book-card">
+        <div class="modal-header">
+          <div class="recipe-book-head-left">
+            <h2 id="recipe-book-title">📖 레시피 도감 (6종)</h2>
+            <span id="recipe-book-pause-chip" class="chip chip-pause hidden">일시정지됨</span>
+          </div>
+          <button id="btn-recipe-book-close" type="button" class="primary-btn recipe-book-close-btn">닫기</button>
+        </div>
+        <div id="recipe-book-puree-box" class="puree-info-box" role="note">
+          💡 <strong>퓨레(Purée)란?</strong> 토마토나 딸기를 🌀믹서에 넣고 곱게 갈아 걸쭉하게 만든 재료예요!
+        </div>
+        <div id="recipe-book-grid" class="recipe-book-grid"></div>
       </div>
     </section>
 

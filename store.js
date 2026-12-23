@@ -160,6 +160,25 @@ export function getDifficultySpec(elapsed = 0, isRushTime = false) {
   return { ...DIFFICULTY_STAGES[0] };
 }
 
+export const SOLO_DIFFICULTY_TUNING = [
+  { level: 1, orderTimeScale: 1.8, autoOrderInterval: 32, warnRatio: 0.38, angryRatio: 0.16 },
+  { level: 2, orderTimeScale: 1.5, autoOrderInterval: 24, warnRatio: 0.44, angryRatio: 0.20 },
+  { level: 3, orderTimeScale: 1.25, autoOrderInterval: 18, warnRatio: 0.50, angryRatio: 0.23 },
+  { level: 4, orderTimeScale: 1.05, autoOrderInterval: 14, warnRatio: 0.55, angryRatio: 0.25 },
+];
+
+export function getSoloDifficultySpec(elapsed = 0, isRushTime = false) {
+  const base = getDifficultySpec(elapsed, isRushTime);
+  const tuning = SOLO_DIFFICULTY_TUNING[Math.max(0, Math.min(SOLO_DIFFICULTY_TUNING.length - 1, base.level - 1))];
+  return {
+    ...base,
+    orderTimeScale: tuning.orderTimeScale,
+    autoOrderInterval: tuning.autoOrderInterval,
+    warnRatio: tuning.warnRatio,
+    angryRatio: tuning.angryRatio,
+  };
+}
+
 export function getServingTimeBonus(ratio) {
   const r = Number(ratio) || 0;
   if (r >= 0.65) return 10;
@@ -569,7 +588,7 @@ function createOrder(recipe, uid, opts = {}) {
   const timeLimit = Math.max(20, Math.round(recipe.timeLimit * scale) + bonusTime);
   const isQuizBonus = typeof opts.isQuizBonus === 'boolean' ? opts.isQuizBonus : bonusScore > 0;
   const customer = opts.customer || pickCustomerPersona(opts.usedCustomerIds || []);
-  return {
+  const order = {
     uid,
     recipeId: recipe.id,
     name: recipe.name,
@@ -584,6 +603,9 @@ function createOrder(recipe, uid, opts = {}) {
     customer,
     impatienceStage: 0,
   };
+  if (Number.isFinite(opts.warnRatio)) order.warnRatio = opts.warnRatio;
+  if (Number.isFinite(opts.angryRatio)) order.angryRatio = opts.angryRatio;
+  return order;
 }
 
 function createFreshWorld(settings, highScore, activeUnitIds = DEFAULT_ACTIVE_UNIT_IDS) {
@@ -935,13 +957,15 @@ export function createLocalStore(options = {}) {
     const isFirst = state.orders.length === 0 && state.servedCount === 0 && state.expiredCount === 0;
     const recipe = opts.recipe || pickRandomRecipe(state.orders, isFirst);
     const preset = DIFFICULTY_PRESETS[settings.difficultyPreset];
-    const diff = getDifficultySpec(state.elapsed, state.isRushTime);
+    const diff = getSoloDifficultySpec(state.elapsed, state.isRushTime);
     const usedCustomerIds = state.orders.map((o) => o.customer?.id).filter(Boolean);
     const order = createOrder(recipe, state.nextOrderUid, {
       bonusTime: opts.bonusTime || 0,
       bonusScore: opts.bonusScore || 0,
       isQuizBonus: opts.isQuizBonus,
       orderTimeScale: (opts.orderTimeScale || preset?.orderTimeScale || 1.0) * diff.orderTimeScale,
+      warnRatio: diff.warnRatio,
+      angryRatio: diff.angryRatio,
       usedCustomerIds,
     });
     state.nextOrderUid += 1;
@@ -1002,7 +1026,7 @@ export function createLocalStore(options = {}) {
     // Start with 2 starter/balanced orders so player can begin cooking right away while still having 1 open quiz slot
     spawnOrder({ recipe: pickRandomRecipe([], true) });
     spawnOrder({ recipe: pickRandomRecipe(state.orders, false) });
-    state.autoOrderTimer = DIFFICULTY_STAGES[0].autoOrderInterval;
+    state.autoOrderTimer = getSoloDifficultySpec(0, false).autoOrderInterval;
     showToast('주문을 확인하고 요리를 시작해 보세요!', 'info', 2.4);
     emit({ type: 'start' });
     notify();
@@ -1452,8 +1476,9 @@ export function createLocalStore(options = {}) {
             station.progress = 0;
             player.heldItem = null;
             emit({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5 });
+            showToast('🌀 사용하기를 눌러 갈면 걸쭉한 퓨레(간 재료)가 돼요!', 'info', 2.2);
           } else {
-            showToast('딸기나 토마토만 믹서에 넣을 수 있어요.', 'warn', 1.9);
+            showToast('💡 퓨레(간 재료)는 🍓딸기나 🍅토마토만 🌀믹서에 넣을 수 있어요!', 'warn', 2.2);
           }
         } else if (held && station.item) {
           if (held.kind === 'plate' && station.item.kind === 'ingredient') {
@@ -1513,7 +1538,7 @@ export function createLocalStore(options = {}) {
             player.heldItem = null;
             emit({ type: 'cook_start', x: station.col + 0.5, y: station.row + 0.5 });
           } else {
-            showToast('다진 패티나 토마토 퓨레만 화덕에 올릴 수 있어요!', 'warn', 2.0);
+            showToast('다진 패티나 토마토 퓨레(간 토마토)만 화덕에 올릴 수 있어요!', 'warn', 2.0);
           }
         } else if (held && station.item) {
           if (held.kind === 'plate' && station.item.kind === 'ingredient') {
@@ -1860,7 +1885,7 @@ export function createLocalStore(options = {}) {
             showToast(`새 주문 접수: ${order.name}`, 'info', 1.8);
             emit({ type: 'new_order' });
           }
-          state.autoOrderTimer = state.isRushTime ? AUTO_ORDER_INTERVAL_RUSH : AUTO_ORDER_INTERVAL;
+          state.autoOrderTimer = getSoloDifficultySpec(state.elapsed, state.isRushTime).autoOrderInterval;
           notify();
           break;
         }
@@ -2064,7 +2089,7 @@ export function createLocalStore(options = {}) {
         const wasOrder = state.activeQuiz.mode === 'order';
         state.activeQuiz = null;
         if (wasOrder) {
-          state.autoOrderTimer = getDifficultySpec(state.elapsed, state.isRushTime).autoOrderInterval;
+          state.autoOrderTimer = getSoloDifficultySpec(state.elapsed, state.isRushTime).autoOrderInterval;
         }
         notify();
         break;
@@ -2183,7 +2208,7 @@ export function createLocalStore(options = {}) {
       if (state.rushBannerTimer === 0) hudDirty = true;
     }
 
-    const diff = getDifficultySpec(state.elapsed, state.isRushTime);
+    const diff = getSoloDifficultySpec(state.elapsed, state.isRushTime);
     if (diff.level > state.difficultyLevel) {
       state.difficultyLevel = diff.level;
       state.difficultyLabel = diff.label;
@@ -2414,11 +2439,13 @@ export function createLocalStore(options = {}) {
       const order = state.orders[i];
       order.timeLeft -= dt;
       const ratio = order.timeLeft / Math.max(1, order.timeLimit);
-      if (ratio <= 0.55 && ratio > 0.25 && (order.impatienceStage || 0) < 1) {
+      const warnRatio = Number.isFinite(order.warnRatio) ? order.warnRatio : 0.55;
+      const angryRatio = Number.isFinite(order.angryRatio) ? order.angryRatio : 0.25;
+      if (ratio <= warnRatio && ratio > angryRatio && (order.impatienceStage || 0) < 1) {
         order.impatienceStage = 1;
         emit({ type: 'customer_impatient', level: 1, orderUid: order.uid });
         hudDirty = true;
-      } else if (ratio <= 0.25 && ratio > 0 && (order.impatienceStage || 0) < 2) {
+      } else if (ratio <= angryRatio && ratio > 0 && (order.impatienceStage || 0) < 2) {
         order.impatienceStage = 2;
         emit({ type: 'customer_impatient', level: 2, orderUid: order.uid });
         hudDirty = true;

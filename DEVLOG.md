@@ -1,5 +1,24 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.9.0 업데이트 — 1인 모드 초반 시간 완화, 기구별 레시피 안내·도감 모달 & 퓨레 용어 설명 (`main`)
+
+- **1인 모드(`localStore`) 초반 손님 제한시간·주문 간격·보채기 임계치 완화 (`store.js`, `game.js`)**:
+  - `SOLO_DIFFICULTY_TUNING` 및 `getSoloDifficultySpec()`을 추가해 1인 모드 전용으로 주문 제한시간 배율을 **Lv.1 ×1.8** (`스무디 90초`, `샐러드 108초`, `딸기잼 번 108초`, `수프 126초`, `클래식 버거 144초`, `디럭스 버거 162초`), **Lv.2 ×1.5**, **Lv.3 ×1.25**, **Lv.4 ×1.05**로 조정.
+  - 1인 모드 자동 주문 간격을 `32 / 24 / 18 / 14초`로 완화하고, 손님 보채기 임계 비율(`warnRatio`/`angryRatio`)을 Lv.1 `0.38 / 0.16` → Lv.2 `0.44 / 0.20` → Lv.3 `0.50 / 0.23` → Lv.4 `0.55 / 0.25`로 완화. (`cloudStore` 협동 멀티플레이 속도·페이로드 무변경)
+- **정확한 기구별 레시피 안내 & `📖 레시피` 도감 모달 (`kitchen.js`, `index.html`, `game.js`, `style.css`)**:
+  - `INGREDIENT_GUIDES`, `getIngredientGuideParts()`, `getIngredientOrderText()`, `getRecipeSummaryLine()`을 추가해 주문 카드와 레시피 도감에서 재료별 조리 기구 경로(`🔪도마`, `🌀믹서→퓨레`, `🔥화덕`, `바로`)와 `→ 🍽️ 접시` 표시를 한눈에 확인하도록 개선.
+  - 상단 HUD(`#btn-recipe-hud`, 단축키 `B`), 타이틀 화면(`#btn-recipe-title`), `#recipeBookModal`을 추가하고 1인 모드에서 도감이 열린 동안 타이머를 일시정지(`PAUSE_GAME` / `RESUME_GAME`)하며 멀티플레이는 중단 없이 유지.
+- **초등학생 눈높이 '퓨레(Purée)' 용어 설명 추가 (`kitchen.js`, `store.js`, `index.html`, `game.js`)**:
+  - `PUREE_EXPLAIN_TEXT` 안내 박스를 `#recipeBookModal`, 설정 모달 레시피 탭, 믹서 인접 안내 배너(`#mixer-guide-banner`)에 추가하고, 표시 이름을 `토마토 퓨레(간 토마토)`, `딸기 퓨레(간 딸기)`로 개선(내부 상태키 `puree`, `blended` 및 판정 로직 유지).
+  - `getActionHint`의 믹서 안내 문구와 `store.js` 믹서/화덕 토스트에도 퓨레 설명을 반영.
+- **검증 결과**:
+  - `node --check *.js`: `SYNTAX_OK`.
+  - 신규 단위 테스트(`solo_recipe_v490_test.mjs`): **`SOLO_RECIPE_V490_TESTS_PASSED`** (1인 Lv.1~4 배율·`32초` 간격·보채기 임계치·일시정지/재개, 멀티플레이 `1.0x` 유지, 퓨레 표시명·내부키·6종 요약식·믹서 힌트, 정적 감사 `backdrop-filter` 무증가·`PointLight=1`·`FIREBASE_SETUP.md` 무수정).
+  - 회귀 단위 테스트: `patch_a` **8/8**, `patch_b` **7/7**, `qa_v461` **4/4**, `squad_v470` **4/4**, `bugfix_v471` **6/6**, `chef_colors_v473`, `quiz_rules_v480` 모두 통과.
+  - 헤드리스 Chrome(`1000×600`, 터치): **`CHROME_SOLO_RECIPE_V490_OK`** (타이틀·HUD `📖 레시피` `48px` 비중첩, 3개 최대 복잡도 주문 카드 잘림 0건, `ordersR=372 / center=378..622 / utilL=628`, 도감 열림 중 타이머 일시정지·복귀, 믹서 퓨레 배너 확인, 콘솔/페이지 에러 0건), `CHROME_SQUAD_V470_OK`, `CHROME_BUGFIX_V471_OK`, `CHROME_CHEF_COLORS_V473_OK`, `CHROME_QUIZ_RULES_V480_OK`.
+
+---
+
 ## v4.8.0 업데이트 — 기본 '서빙 제출' 퀴즈 잠금 & 시간 연장 퀴즈(`+30초 / -10초`) 개편 (`main`)
 
 - **기본 퀴즈 출제 시점 '서빙 제출(`serve`)' 전환 및 교사 잠금 (`store.js`, `classroom.js`, `admin.js`, `game.js`, `index.html`, `style.css`)**:

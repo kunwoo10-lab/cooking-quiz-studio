@@ -86,7 +86,7 @@ export const INGREDIENTS = {
     states: {
       raw: '생 토마토',
       chopped: '썬 토마토',
-      puree: '토마토 퓨레',
+      puree: '토마토 퓨레(간 토마토)',
       soup: '토마토 수프',
       burnt: '탄 토마토',
     },
@@ -131,11 +131,13 @@ export const INGREDIENTS = {
     accent: '#8C1D40',
     states: {
       raw: '생 딸기',
-      blended: '딸기 퓨레',
+      blended: '딸기 퓨레(간 딸기)',
       burnt: '탄 딸기',
     },
   },
 };
+
+export const PUREE_EXPLAIN_TEXT = '💡 퓨레(Purée)란? 토마토나 딸기를 🌀믹서에 넣고 곱게 갈아 걸쭉하게 만든 재료예요!';
 
 /**
  * Station transformation rules.
@@ -185,7 +187,7 @@ export const RECIPES = [
       { id: 'lettuce', state: 'chopped', icon: '🥬', label: '썬 양상추' },
       { id: 'tomato', state: 'chopped', icon: '🍅', label: '썬 토마토' },
     ],
-    steps: ['양상추 도마', '토마토 도마', '접시 담기'],
+    steps: ['🥬 양상추 → 🔪 도마(썰기)', '🍅 토마토 → 🔪 도마(썰기)', '🍽️ 접시 담기 → 🔔 서빙'],
   },
   {
     id: 'berry_smoothie',
@@ -196,9 +198,9 @@ export const RECIPES = [
     timeLimit: 50,
     color: '#DE4B74',
     ingredients: [
-      { id: 'berry', state: 'blended', icon: '🍓', label: '딸기 퓨레' },
+      { id: 'berry', state: 'blended', icon: '🍓', label: '딸기 퓨레(간 딸기)' },
     ],
-    steps: ['딸기 믹서', '접시 담기'],
+    steps: ['🍓 딸기 → 🌀 믹서 → 딸기 퓨레(간 딸기)', '🍽️ 접시 담기 → 🔔 서빙'],
   },
   {
     id: 'berry_bun',
@@ -210,9 +212,9 @@ export const RECIPES = [
     color: '#D96A4C',
     ingredients: [
       { id: 'bun', state: 'raw', icon: '🍞', label: '버거 번' },
-      { id: 'berry', state: 'blended', icon: '🍓', label: '딸기 퓨레' },
+      { id: 'berry', state: 'blended', icon: '🍓', label: '딸기 퓨레(간 딸기)' },
     ],
-    steps: ['번 바로 담기', '딸기 믹서', '접시 합치기'],
+    steps: ['🍞 버거 번(바로) → 🍽️ 접시', '🍓 딸기 → 🌀 믹서 → 딸기 퓨레(간 딸기)', '🍽️ 접시에 합치기 → 🔔 서빙'],
   },
   {
     id: 'tomato_soup',
@@ -225,7 +227,7 @@ export const RECIPES = [
     ingredients: [
       { id: 'tomato', state: 'soup', icon: '🥣', label: '토마토 수프' },
     ],
-    steps: ['토마토 믹서', '화덕 끓이기', '접시 담기'],
+    steps: ['🍅 토마토 → 🌀 믹서 → 토마토 퓨레(간 토마토)', '🔥 화덕에 끓이기(수프)', '🍽️ 접시 담기 → 🔔 서빙'],
   },
   {
     id: 'classic_burger',
@@ -236,11 +238,11 @@ export const RECIPES = [
     timeLimit: 80,
     color: '#C77E39',
     ingredients: [
-      { id: 'bun', state: 'raw', icon: '🍞', label: '버거 번' },
       { id: 'meat', state: 'cooked', icon: '🍖', label: '구운 패티' },
       { id: 'lettuce', state: 'chopped', icon: '🥬', label: '썬 양상추' },
+      { id: 'bun', state: 'raw', icon: '🍞', label: '버거 번' },
     ],
-    steps: ['고기 도마→화덕', '양상추 도마', '번+완성품 담기'],
+    steps: ['🥩 소고기 → 🔪 도마(다지기) → 🔥 화덕(굽기)', '🥬 양상추 → 🔪 도마(썰기)', '🍞 버거 번(바로) + 재료 🍽️ 접시 합치기 → 🔔 서빙'],
   },
   {
     id: 'deluxe_burger',
@@ -251,16 +253,56 @@ export const RECIPES = [
     timeLimit: 90,
     color: '#A9522F',
     ingredients: [
-      { id: 'bun', state: 'raw', icon: '🍞', label: '버거 번' },
       { id: 'meat', state: 'cooked', icon: '🍖', label: '구운 패티' },
       { id: 'lettuce', state: 'chopped', icon: '🥬', label: '썬 양상추' },
       { id: 'tomato', state: 'chopped', icon: '🍅', label: '썬 토마토' },
+      { id: 'bun', state: 'raw', icon: '🍞', label: '버거 번' },
     ],
-    steps: ['고기 도마→화덕', '야채 2종 도마', '번+재료 합치기'],
+    steps: ['🥩 소고기 → 🔪 도마(다지기) → 🔥 화덕(굽기)', '🥬 양상추·🍅 토마토 → 🔪 도마(썰기)', '🍞 버거 번(바로) + 재료 🍽️ 접시 합치기 → 🔔 서빙'],
   },
 ];
 
 export const RECIPE_MAP = Object.fromEntries(RECIPES.map((r) => [r.id, r]));
+
+export const INGREDIENT_GUIDES = {
+  'lettuce:chopped': { icon: '🥬', name: '양상추', shortName: '양상추', method: '🔪도마' },
+  'tomato:chopped': { icon: '🍅', name: '토마토', shortName: '토마토', method: '🔪도마' },
+  'berry:blended': { icon: '🍓', name: '딸기', shortName: '딸기', method: '🌀믹서→퓨레' },
+  'bun:raw': { icon: '🍞', name: '버거 번', shortName: '번', method: '바로' },
+  'tomato:soup': { icon: '🍅', name: '토마토', shortName: '토마토', method: '🌀믹서→퓨레→🔥화덕', bookMethod: '🌀믹서→퓨레 → 🔥화덕' },
+  'meat:cooked': { icon: '🥩', name: '소고기', shortName: '소고기', method: '🔪도마→🔥화덕' },
+};
+
+export function getIngredientGuideParts(ing, { compact = false, forBook = false } = {}) {
+  const key = ingredientKey(ing?.id, ing?.state);
+  const g = INGREDIENT_GUIDES[key];
+  if (!g) {
+    return {
+      icon: ing?.icon || '🍽️',
+      name: ing?.label || ing?.id || '',
+      method: ing?.state === 'raw' ? '바로' : String(ing?.state || ''),
+    };
+  }
+  return {
+    icon: g.icon,
+    name: compact ? g.shortName : g.name,
+    method: forBook && g.bookMethod ? g.bookMethod : g.method,
+  };
+}
+
+export function getIngredientOrderText(ing, opts = {}) {
+  const p = getIngredientGuideParts(ing, opts);
+  return `${p.icon} ${p.name}(${p.method})`;
+}
+
+export function getRecipeSummaryLine(recipe) {
+  if (!recipe || !Array.isArray(recipe.ingredients)) return '';
+  const compactBun = recipe.ingredients.length >= 3;
+  const parts = recipe.ingredients.map((ing) => (
+    getIngredientOrderText(ing, { compact: compactBun && ing.id === 'bun', forBook: true })
+  ));
+  return `${parts.join(' + ')} → 🍽️ 접시`;
+}
 
 export function stationKey(col, row) {
   return `${col},${row}`;
@@ -311,7 +353,7 @@ export function getIngredientShortName(id, state) {
   if (!meta) return id;
   if (state === 'chopped') return `썬 ${meta.name}`;
   if (state === 'cooked') return `구운 ${meta.name}`;
-  if (state === 'blended' || state === 'puree') return `${meta.name} 퓨레`;
+  if (state === 'blended' || state === 'puree') return `${meta.name} 퓨레(간 ${meta.name})`;
   if (state === 'soup') return `${meta.name} 수프`;
   if (state === 'burnt') return `탄 ${meta.name}`;
   return meta.name;
@@ -588,13 +630,13 @@ export function getActionHint(station, heldItem, orders = [], quizTrigger = 'ord
       return '도마';
     case 'mixer':
       if (!heldItem && station.item) {
-        return getMixResult(station.item) ? '섞기' : '집기';
+        return getMixResult(station.item) ? '🌀 갈기(퓨레)' : '집기';
       }
-      if (heldItem && !station.item && getMixResult(heldItem)) return '넣고 섞기';
+      if (heldItem && !station.item && getMixResult(heldItem)) return '🌀 믹서→퓨레';
       if (heldItem && station.item && heldItem.kind === 'plate' && canAddToPlate(heldItem, station.item).ok) {
         return '담기';
       }
-      return '믹서';
+      return '🌀 믹서(퓨레)';
     case 'stove':
       if (station.onFire) {
         return heldItem?.kind === 'extinguisher' ? '🧯 꾹 눌러 진화!' : '🔥 소화기 필요!';

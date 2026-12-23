@@ -9,7 +9,15 @@
  * - render2d.js (60Hz optimized 2D canvas renderer)
  */
 
-import { RECIPES, getItemDisplayName, getActionHint, canThrowItem } from './kitchen.js';
+import {
+  RECIPES,
+  getItemDisplayName,
+  getActionHint,
+  canThrowItem,
+  getIngredientGuideParts,
+  getRecipeSummaryLine,
+  PUREE_EXPLAIN_TEXT,
+} from './kitchen.js';
 import {
   isSafeImageSrc,
   extractQuizTokenFromLocation,
@@ -97,8 +105,10 @@ const btnOrder = document.getElementById('btn-order');
 const btnOrderSub = document.getElementById('btn-order-sub');
 const btnOrderCount = document.getElementById('btn-order-count');
 
+const btnRecipeHud = document.getElementById('btn-recipe-hud');
 const btnSettings = document.getElementById('btn-settings');
 const btnExit = document.getElementById('btn-exit');
+const mixerGuideBanner = document.getElementById('mixer-guide-banner');
 
 const titleScreen = document.getElementById('title-screen');
 const titleHighScore = document.getElementById('title-highscore');
@@ -107,7 +117,13 @@ const btnStart = document.getElementById('btn-start');
 const btnOpenClassroom = document.getElementById('btn-open-classroom');
 const btnAdminTitle = document.getElementById('btn-admin-title');
 const btnOpenRanking = document.getElementById('btn-open-ranking');
+const btnRecipeTitle = document.getElementById('btn-recipe-title');
 const btnHowTo = document.getElementById('btn-how-to');
+
+const recipeBookModal = document.getElementById('recipeBookModal');
+const recipeBookGrid = document.getElementById('recipe-book-grid');
+const recipeBookPauseChip = document.getElementById('recipe-book-pause-chip');
+const btnRecipeBookClose = document.getElementById('btn-recipe-book-close');
 
 // #questionOverlay references
 const questionOverlay = document.getElementById('questionOverlay');
@@ -212,6 +228,7 @@ let renderedQuizKey = null;
 let orderCardNodes = new Map();
 let settingsOpen = false;
 let settingsTab = 'main';
+let recipeBookOpen = false;
 let exitOpen = false;
 let lastFrameTime = performance.now();
 let lastHudTick = 0;
@@ -284,7 +301,7 @@ const studio = createQuizStudio({
     admin?.refresh();
   },
   onClose() {
-    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen() && !admin?.isOpen() && !isRankingOpen()) {
+    if (store.getState().phase === 'playing' && !settingsOpen && !recipeBookOpen && !exitOpen && !classroom.isModalOpen() && !admin?.isOpen() && !isRankingOpen()) {
       store.dispatch({ type: 'RESUME_GAME' });
     }
   },
@@ -320,7 +337,7 @@ admin = createAdminController({
     rankingModal?.open('all');
   },
   onClose() {
-    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen() && !studio.isOpen() && !isRankingOpen()) {
+    if (store.getState().phase === 'playing' && !settingsOpen && !recipeBookOpen && !exitOpen && !classroom.isModalOpen() && !studio.isOpen() && !isRankingOpen()) {
       store.dispatch({ type: 'RESUME_GAME' });
     }
   },
@@ -354,7 +371,7 @@ rankingModal = createRankingModalController({
   onRequestAdminUnlock: () => admin.openPinGate(() => rankingModal.refresh()),
   onLockAdmin: () => admin.lock(),
   onClose() {
-    if (store.getState().phase === 'playing' && !settingsOpen && !exitOpen && !classroom.isModalOpen() && !studio.isOpen() && !admin.isOpen()) {
+    if (store.getState().phase === 'playing' && !settingsOpen && !recipeBookOpen && !exitOpen && !classroom.isModalOpen() && !studio.isOpen() && !admin.isOpen()) {
       store.dispatch({ type: 'RESUME_GAME' });
     }
   },
@@ -382,12 +399,14 @@ function syncAudioState(state) {
   });
 }
 
-// Build static 6-recipe guide inside settings modal
-function renderRecipeGuide() {
-  recipeGuideGrid.innerHTML = '';
+// Build 6-recipe guide cards inside settings modal & standalone recipe book modal
+function renderRecipeCardsInto(container) {
+  if (!container) return;
+  container.innerHTML = '';
   for (const recipe of RECIPES) {
-    const card = document.createElement('div');
-    card.className = 'recipe-item';
+    const card = document.createElement('article');
+    card.className = 'recipe-book-item';
+    card.style.setProperty('--recipe-accent', recipe.color);
 
     const head = document.createElement('div');
     head.className = 'recipe-item-head';
@@ -395,15 +414,37 @@ function renderRecipeGuide() {
     title.textContent = recipe.name;
     const score = document.createElement('span');
     score.className = 'recipe-score';
-    score.textContent = `${recipe.baseScore}점 · ${recipe.timeLimit}초`;
+    score.textContent = `${recipe.baseScore}점 · 기본 ${recipe.timeLimit}초`;
     head.append(title, score);
 
-    const steps = document.createElement('div');
-    steps.className = 'recipe-steps';
-    steps.textContent = recipe.steps.join(' → ');
+    const summary = document.createElement('div');
+    summary.className = 'recipe-summary-line';
+    summary.textContent = getRecipeSummaryLine(recipe);
 
-    card.append(head, steps);
-    recipeGuideGrid.appendChild(card);
+    const stepsList = document.createElement('div');
+    stepsList.className = 'recipe-steps-list';
+    recipe.steps.forEach((stepText, idx) => {
+      const row = document.createElement('div');
+      row.className = 'recipe-step-row';
+      const num = document.createElement('span');
+      num.className = 'recipe-step-num';
+      num.textContent = String(idx + 1);
+      const txt = document.createElement('span');
+      txt.textContent = stepText;
+      row.append(num, txt);
+      stepsList.appendChild(row);
+    });
+
+    card.append(head, summary, stepsList);
+    container.appendChild(card);
+  }
+}
+
+function renderRecipeGuide() {
+  renderRecipeCardsInto(recipeGuideGrid);
+  renderRecipeCardsInto(recipeBookGrid);
+  if (mixerGuideBanner && !mixerGuideBanner.textContent.trim()) {
+    mixerGuideBanner.textContent = PUREE_EXPLAIN_TEXT;
   }
 }
 
@@ -497,12 +538,23 @@ function syncOrders(state) {
 
       const ings = document.createElement('div');
       ings.className = 'order-ingredients';
+      const compactBun = order.ingredients.length >= 3;
       for (const ing of order.ingredients) {
+        const guide = getIngredientGuideParts(ing, { compact: compactBun && ing.id === 'bun' });
         const chip = document.createElement('span');
         chip.className = 'order-ing-chip';
-        chip.textContent = `${ing.icon}${ing.label.split(' ').pop()}`;
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = `${guide.icon} ${guide.name}`;
+        const toolSpan = document.createElement('span');
+        toolSpan.className = 'order-ing-tool';
+        toolSpan.textContent = `(${guide.method})`;
+        chip.append(nameSpan, toolSpan);
         ings.appendChild(chip);
       }
+      const plateChip = document.createElement('span');
+      plateChip.className = 'order-ing-plate';
+      plateChip.textContent = '→ 🍽️ 접시';
+      ings.appendChild(plateChip);
 
       const timerWrap = document.createElement('div');
       timerWrap.className = 'order-timer-wrap';
@@ -526,13 +578,15 @@ function syncOrders(state) {
     const refs = orderCardNodes.get(order.uid);
     if (!refs) continue;
     const ratio = Math.max(0, Math.min(1, order.timeLeft / order.timeLimit));
+    const warnRatio = Number.isFinite(order.warnRatio) ? order.warnRatio : 0.55;
+    const angryRatio = Number.isFinite(order.angryRatio) ? order.angryRatio : 0.25;
     const stage = typeof order.impatienceStage === 'number'
       ? order.impatienceStage
-      : (ratio <= 0.25 ? 2 : ratio <= 0.55 ? 1 : 0);
+      : (ratio <= angryRatio ? 2 : ratio <= warnRatio ? 1 : 0);
     refs.fill.style.width = `${Math.round(ratio * 100)}%`;
-    refs.fill.classList.toggle('warn', ratio <= 0.55 && ratio > 0.25);
-    refs.fill.classList.toggle('danger', ratio <= 0.25);
-    refs.card.classList.toggle('order-urgent', ratio <= 0.25);
+    refs.fill.classList.toggle('warn', ratio <= warnRatio && ratio > angryRatio);
+    refs.fill.classList.toggle('danger', ratio <= angryRatio);
+    refs.card.classList.toggle('order-urgent', ratio <= angryRatio);
     refs.card.classList.toggle('order-warn-wiggle', stage === 1);
     refs.card.classList.toggle('order-angry-shake', stage === 2);
     if (refs.speech && order.customer) {
@@ -1067,6 +1121,7 @@ function syncHud(state) {
   if (state.phase !== lastSyncedPhase) {
     if (lastSyncedPhase === 'playing' && state.phase !== 'playing') {
       resetAllInputs();
+      recipeBookOpen = false;
     }
     lastSyncedPhase = state.phase;
   }
@@ -1209,10 +1264,16 @@ function syncHud(state) {
   btnOrder.classList.toggle('full', state.orders.length >= MAX_ORDERS);
   btnOrderSub.textContent = state.settings.quizTrigger === 'serve' ? '새 주문' : '퀴즈 +50';
 
+  if (mixerGuideBanner) {
+    const showMixerGuide = state.phase === 'playing' && targetStation?.type === 'mixer' && !state.toast;
+    mixerGuideBanner.classList.toggle('hidden', !showMixerGuide);
+  }
+
   syncAudioState(state);
   syncOrders(state);
   syncQuizOverlay(state);
   syncSettingsModal(state);
+  syncRecipeBookModal(state);
   exitModal.classList.toggle('hidden', !exitOpen);
   syncGameOver(state);
 }
@@ -1243,9 +1304,42 @@ function attachStore(nextStore) {
   syncHud(store.getState());
 }
 
+// Recipe book modal (pauses solo timer while open; cooperative rounds stay live)
+function syncRecipeBookModal(state) {
+  if (!recipeBookModal) return;
+  recipeBookModal.classList.toggle('hidden', !recipeBookOpen);
+  if (recipeBookPauseChip) {
+    const showPaused = recipeBookOpen
+      && state?.phase === 'playing'
+      && store.getMeta?.().adapter !== 'cloudStore';
+    recipeBookPauseChip.classList.toggle('hidden', !showPaused);
+  }
+}
+
+function openRecipeBook() {
+  ensureAudio();
+  resetAllInputs();
+  const state = store.getState();
+  if (state.activeQuiz) return;
+  recipeBookOpen = true;
+  if (state.phase === 'playing' && store.getMeta?.().adapter !== 'cloudStore') {
+    store.dispatch({ type: 'PAUSE_GAME' });
+  }
+  syncRecipeBookModal(store.getState());
+}
+
+function closeRecipeBook() {
+  if (!recipeBookOpen) return;
+  recipeBookOpen = false;
+  syncRecipeBookModal(store.getState());
+  if (store.getState().phase === 'playing' && !isAnyModalOpen()) {
+    store.dispatch({ type: 'RESUME_GAME' });
+  }
+}
+
 // Quiz actions
 function isAnyModalOpen() {
-  return Boolean(settingsOpen || exitOpen || studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isRankingOpen());
+  return Boolean(settingsOpen || recipeBookOpen || exitOpen || studio.isOpen() || classroom.isModalOpen() || admin.isOpen() || isRankingOpen());
 }
 
 function requestOrderQuiz() {
@@ -1291,6 +1385,10 @@ function openAdminFromUi() {
   resetAllInputs();
   studio.close();
   rankingModal?.close?.();
+  if (recipeBookOpen) {
+    recipeBookOpen = false;
+    syncRecipeBookModal(store.getState());
+  }
   if (settingsOpen) {
     settingsOpen = false;
     syncSettingsModal(store.getState());
@@ -1309,6 +1407,7 @@ btnStart.addEventListener('click', async () => {
   try {
     ensureAudio();
     settingsOpen = false;
+    recipeBookOpen = false;
     exitOpen = false;
     studio.close();
     admin.close({ notifyClose: false });
@@ -1331,6 +1430,8 @@ if (btnOpenClassroom) {
   btnOpenClassroom.addEventListener('click', () => {
     ensureAudio();
     resetAllInputs();
+    recipeBookOpen = false;
+    syncRecipeBookModal(store.getState());
     studio.close();
     admin.close({ notifyClose: false });
     rankingModal?.close?.();
@@ -1347,6 +1448,10 @@ if (btnAdminSettings) {
 if (btnSettingsAdmin) {
   btnSettingsAdmin.addEventListener('click', openAdminFromUi);
 }
+
+btnRecipeHud?.addEventListener('click', openRecipeBook);
+btnRecipeTitle?.addEventListener('click', openRecipeBook);
+btnRecipeBookClose?.addEventListener('click', closeRecipeBook);
 
 btnHowTo.addEventListener('click', () => {
   ensureAudio();
@@ -1369,7 +1474,7 @@ btnSettings.addEventListener('click', () => {
 
 btnSettingsClose.addEventListener('click', () => {
   settingsOpen = false;
-  if (store.getState().phase === 'playing' && !exitOpen && !studio.isOpen() && !classroom.isModalOpen() && !admin.isOpen() && !isRankingOpen()) {
+  if (store.getState().phase === 'playing' && !isAnyModalOpen()) {
     store.dispatch({ type: 'RESUME_GAME' });
   } else {
     syncSettingsModal(store.getState());
@@ -1488,7 +1593,7 @@ btnExit.addEventListener('click', () => {
 
 btnExitCancel.addEventListener('click', () => {
   exitOpen = false;
-  if (store.getState().phase === 'playing' && !settingsOpen && !studio.isOpen() && !classroom.isModalOpen() && !admin.isOpen() && !isRankingOpen()) {
+  if (store.getState().phase === 'playing' && !isAnyModalOpen()) {
     store.dispatch({ type: 'RESUME_GAME' });
   } else {
     exitModal.classList.add('hidden');
@@ -1498,6 +1603,8 @@ btnExitCancel.addEventListener('click', () => {
 btnExitConfirm.addEventListener('click', () => {
   exitOpen = false;
   settingsOpen = false;
+  recipeBookOpen = false;
+  syncRecipeBookModal(store.getState());
   studio.close();
   admin.close({ notifyClose: false });
   rankingModal?.close?.();
@@ -1515,6 +1622,8 @@ btnExitConfirm.addEventListener('click', () => {
 
 btnRestart.addEventListener('click', async () => {
   ensureAudio();
+  recipeBookOpen = false;
+  syncRecipeBookModal(store.getState());
   rankingModal?.close?.();
   const meta = store.getMeta?.() || {};
   if (meta.adapter === 'cloudStore') {
@@ -1566,6 +1675,8 @@ for (const inputEl of [gameoverRankTeam, gameoverRankMembers]) {
 }
 
 btnToTitle.addEventListener('click', () => {
+  recipeBookOpen = false;
+  syncRecipeBookModal(store.getState());
   rankingModal?.close?.();
   const meta = store.getMeta?.() || {};
   if (meta.adapter === 'cloudStore') {
@@ -1804,9 +1915,11 @@ window.addEventListener('keydown', (e) => {
     }
     if (studio.isOpen()) {
       studio.close();
-      if (state.phase === 'playing' && !settingsOpen && !exitOpen) {
+      if (state.phase === 'playing' && !isAnyModalOpen()) {
         store.dispatch({ type: 'RESUME_GAME' });
       }
+    } else if (recipeBookOpen) {
+      closeRecipeBook();
     } else if (settingsOpen) {
       btnSettingsClose.click();
     } else if (exitOpen) {
@@ -1819,6 +1932,11 @@ window.addEventListener('keydown', (e) => {
 
   // Never intercept typing or gameplay keys while any modal is open
   if (isAnyModalOpen() || isTypingTarget(e.target)) {
+    return;
+  }
+
+  if (e.code === 'KeyB' && !e.repeat && (state.phase === 'playing' || state.phase === 'title') && !state.activeQuiz) {
+    openRecipeBook();
     return;
   }
 
