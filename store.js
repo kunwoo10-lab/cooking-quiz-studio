@@ -2899,6 +2899,15 @@ export function createFirebaseRtdbBackend(config = FIREBASE_CONFIG) {
   let uid = null;
   let serverTimeOffset = 0;
   let offsetUnsub = null;
+  const subscribedPaths = new Map();
+
+  function isPathSubscribed(path) {
+    if (!path) return false;
+    for (const subPath of subscribedPaths.keys()) {
+      if (path === subPath || path.startsWith(`${subPath}/`)) return true;
+    }
+    return false;
+  }
 
   async function ensureInit() {
     if (db) return;
@@ -2956,37 +2965,39 @@ export function createFirebaseRtdbBackend(config = FIREBASE_CONFIG) {
     async runTransaction(path, updater) {
       await ensureInit();
       const txRef = dbMod.ref(db, path);
-      // Warm Firebase RTDB local cache via a brief onValue listener so cold paths
-      // (e.g. student joinRoom / squad host startRoomGame) never receive a speculative
-      // `null` on the first transaction pass and accidentally abort with `undefined`.
+      // Warm Firebase RTDB local cache via a brief onValue listener ONLY on cold
+      // (unsubscribed) paths (e.g. student joinRoom / squad host startRoomGame) so
+      // active gameplay paths never attach/detach redundant listeners.
       let warmUnsub = null;
       try {
-        await new Promise((resolve, reject) => {
-          let settled = false;
-          const timer = setTimeout(() => {
-            if (!settled) {
-              settled = true;
-              resolve();
-            }
-          }, 4000);
-          warmUnsub = dbMod.onValue(
-            txRef,
-            () => {
+        if (!isPathSubscribed(path)) {
+          await new Promise((resolve, reject) => {
+            let settled = false;
+            const timer = setTimeout(() => {
               if (!settled) {
                 settled = true;
-                clearTimeout(timer);
                 resolve();
               }
-            },
-            (err) => {
-              if (!settled) {
-                settled = true;
-                clearTimeout(timer);
-                reject(err);
-              }
-            },
-          );
-        });
+            }, 4000);
+            warmUnsub = dbMod.onValue(
+              txRef,
+              () => {
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timer);
+                  resolve();
+                }
+              },
+              (err) => {
+                if (!settled) {
+                  settled = true;
+                  clearTimeout(timer);
+                  reject(err);
+                }
+              },
+            );
+          });
+        }
         const res = await dbMod.runTransaction(txRef, (cur) => updater(cur));
         return {
           committed: res.committed,
@@ -3001,10 +3012,20 @@ export function createFirebaseRtdbBackend(config = FIREBASE_CONFIG) {
     subscribe(path, callback) {
       if (!db || !dbMod) return () => {};
       const r = dbMod.ref(db, path);
+      subscribedPaths.set(path, (subscribedPaths.get(path) || 0) + 1);
       const unsub = dbMod.onValue(r, (snap) => {
         callback(snap.exists() ? snap.val() : null);
       });
-      return unsub;
+      let released = false;
+      return () => {
+        if (!released) {
+          released = true;
+          const nextCount = (subscribedPaths.get(path) || 1) - 1;
+          if (nextCount <= 0) subscribedPaths.delete(path);
+          else subscribedPaths.set(path, nextCount);
+        }
+        unsub();
+      };
     },
     subscribeConnected(callback) {
       if (!db || !dbMod) return () => {};
@@ -3064,6 +3085,11 @@ export function createCloudStore(options = {}) {
   let posSyncAccum = 0;
   let holdSyncAccum = 0;
   let leaderTickAccum = 0;
+  let leaderTickInFlight = false;
+  let lastSentPos = null;
+  let lastPosSentAt = 0;
+  let lastSyncWarnAt = 0;
+  let permissionWarned = false;
   let dashCollisionInFlight = false;
   let throwInFlight = false;
   let pendingStatsPatch = { interactions: 0, served: 0, washed: 0, chopped: 0, dashed: 0, bonked: 0 };
@@ -3191,6 +3217,21 @@ export function createCloudStore(options = {}) {
   function showToast(text, tone = 'info', duration = 2.2) {
     state.toast = { text, tone, timer: duration };
     notify();
+  }
+
+  function reportSyncError(tag, err) {
+    const now = Date.now();
+    const msg = String(err?.code || err?.message || err || '');
+    if (now - lastSyncWarnAt >= 5000) {
+      lastSyncWarnAt = now;
+      if (typeof console !== 'undefined' && console.warn) {
+        console.warn(`[CookingQuiz Sync:${tag}]`, msg);
+      }
+    }
+    if (!permissionWarned && /permission_denied|permission denied/i.test(msg)) {
+      permissionWarned = true;
+      showToast('⚠️ Firebase 동기화 권한 오류 — 보안 규칙을 확인해 주세요.', 'danger', 5.0);
+    }
   }
 
   function clearSubscriptions() {
@@ -3420,6 +3461,10 @@ export function createCloudStore(options = {}) {
         closedEmitted = false;
         dashCollisionInFlight = false;
         throwInFlight = false;
+        leaderTickInFlight = false;
+        lastSentPos = null;
+        lastPosSentAt = 0;
+        permissionWarned = false;
         state.phase = 'playing';
         state.paused = false;
         state.isRushTime = false;
@@ -4247,7 +4292,7 @@ export function createCloudStore(options = {}) {
   }
 
   async function runLeaderMaintenance() {
-    if (!roomCode || !myGroupId || !roomMeta || roomMeta.status !== 'playing') return;
+    if (leaderTickInFlight || !roomCode || !myGroupId || !roomMeta || roomMeta.status !== 'playing') return;
     const now = serverNow();
     if (now < (Number(roomMeta.startAt) || 0)) return;
     const playersObj = state.players || {};
@@ -4256,120 +4301,167 @@ export function createCloudStore(options = {}) {
       .sort();
     if (onlineIds.length === 0 || onlineIds[0] !== localUid) return;
 
-    await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
-      if (!raw) return undefined;
-      const group = normalizeGroupForTx(raw);
-      const dt = clamp((now - (group.lastTickAt || now)) / 1000, 0, 1.2);
-      if (dt < 0.05) return undefined;
-      group.lastTickAt = now;
-      let changed = true;
+    const raw = roomGroups[myGroupId];
+    if (!raw) return;
 
-      const endAt = Number(roomMeta.endAt) || 0;
-      const effectiveEndAt = endAt > 0 ? endAt + (Number(group.groupTimeOffsetSec) || 0) * 1000 : 0;
-      const startAt = Number(roomMeta.startAt) || 0;
-      const elapsedSec = startAt > 0 ? Math.max(0, (now - startAt) / 1000) : 0;
-      const isRush = effectiveEndAt > 0 && (effectiveEndAt - now) / 1000 <= RUSH_THRESHOLD;
-      const diff = getDifficultySpec(elapsedSec, isRush);
+    const group = normalizeGroupForTx(raw);
+    const dt = clamp((now - (group.lastTickAt || now)) / 1000, 0, 1.2);
+    if (dt < 0.05) return;
 
-      // Stove cook/burn/fire (never spreads to adjacent tiles)
-      for (const st of Object.values(group.stations)) {
-        if (st.type !== 'stove' || !st.item || st.onFire) continue;
-        const rule = getCookResult(st.item);
-        if (rule) {
-          const dur = st.cookTime || state.settings.cookTime || rule.cookTime;
-          st.cookProgress = clamp(st.cookProgress + dt / dur, 0, 1);
-          if (st.cookProgress >= 1) {
-            st.item = makeIngredient(st.item.id, rule.nextState);
-            st.cookProgress = 0;
-            st.burnProgress = 0;
-            st.burntTimer = 0;
-            st.extinguishProgress = 0;
-            st.burnTime = (state.settings.burnGrace || rule.burnTime) * diff.burnGraceScale;
-            group.lastEvent = { id: `${now}-ck`, at: now, type: 'cook_done', x: st.col + 0.5, y: st.row + 0.5, text: '조리 완성!', color: '#F2A93B' };
-          }
-        } else if (isCookedOnStove(st.item)) {
-          const bDur = st.burnTime || (state.settings.burnGrace || 6.5) * diff.burnGraceScale;
-          st.burnProgress = clamp(st.burnProgress + dt / bDur, 0, 1);
-          if (st.burnProgress >= 1) {
-            st.item = makeIngredient(st.item.id, 'burnt');
-            st.burnProgress = 0;
-            st.burntTimer = 0;
-            st.onFire = false;
-            st.extinguishProgress = 0;
-            group.burntCount += 1;
-            group.lastEvent = { id: `${now}-bn`, at: now, type: 'burn', x: st.col + 0.5, y: st.row + 0.5, text: '탔어요!', color: '#C83E37' };
-          }
-        } else if (st.item.state === 'burnt' && !st.onFire) {
-          st.burntTimer = (st.burntTimer || 0) + dt;
-          if (st.burntTimer >= BURNT_FIRE_DELAY) {
-            st.onFire = true;
-            st.burntTimer = BURNT_FIRE_DELAY;
-            st.extinguishProgress = 0;
-            group.lastEvent = {
-              id: `${now}-fire-${st.key}`,
-              at: now,
-              type: 'fire_start',
-              x: st.col + 0.5,
-              y: st.row + 0.5,
-              text: '🔥 화재 발생!',
-              color: '#FF4D1F',
-            };
-          }
+    const endAt = Number(roomMeta.endAt) || 0;
+    const effectiveEndAt = endAt > 0 ? endAt + (Number(group.groupTimeOffsetSec) || 0) * 1000 : 0;
+    const startAt = Number(roomMeta.startAt) || 0;
+    const elapsedSec = startAt > 0 ? Math.max(0, (now - startAt) / 1000) : 0;
+    const isRush = effectiveEndAt > 0 && (effectiveEndAt - now) / 1000 <= RUSH_THRESHOLD;
+    const diff = getDifficultySpec(elapsedSec, isRush);
+
+    // Targeted multi-path patch: NEVER touches `players/*` so concurrent player movement
+    // never collides with or gets overwritten by leader timer/stove maintenance.
+    const patch = { lastTickAt: now };
+    let newEvent = null;
+    let burntChanged = false;
+
+    // Stove cook/burn/fire (never spreads to adjacent tiles)
+    for (const st of Object.values(group.stations)) {
+      if (st.type !== 'stove' || !st.item || st.onFire) continue;
+      let stoveDirty = false;
+      const rule = getCookResult(st.item);
+      if (rule) {
+        const dur = st.cookTime || state.settings.cookTime || rule.cookTime;
+        st.cookProgress = clamp(st.cookProgress + dt / dur, 0, 1);
+        stoveDirty = true;
+        if (st.cookProgress >= 1) {
+          st.item = makeIngredient(st.item.id, rule.nextState);
+          st.cookProgress = 0;
+          st.burnProgress = 0;
+          st.burntTimer = 0;
+          st.extinguishProgress = 0;
+          st.burnTime = (state.settings.burnGrace || rule.burnTime) * diff.burnGraceScale;
+          newEvent = { id: `${now}-ck`, at: now, type: 'cook_done', x: st.col + 0.5, y: st.row + 0.5, text: '조리 완성!', color: '#F2A93B' };
+        }
+      } else if (isCookedOnStove(st.item)) {
+        const bDur = st.burnTime || (state.settings.burnGrace || 6.5) * diff.burnGraceScale;
+        st.burnProgress = clamp(st.burnProgress + dt / bDur, 0, 1);
+        stoveDirty = true;
+        if (st.burnProgress >= 1) {
+          st.item = makeIngredient(st.item.id, 'burnt');
+          st.burnProgress = 0;
+          st.burntTimer = 0;
+          st.onFire = false;
+          st.extinguishProgress = 0;
+          group.burntCount += 1;
+          burntChanged = true;
+          newEvent = { id: `${now}-bn`, at: now, type: 'burn', x: st.col + 0.5, y: st.row + 0.5, text: '탔어요!', color: '#C83E37' };
+        }
+      } else if (st.item.state === 'burnt' && !st.onFire) {
+        st.burntTimer = (st.burntTimer || 0) + dt;
+        stoveDirty = true;
+        if (st.burntTimer >= BURNT_FIRE_DELAY) {
+          st.onFire = true;
+          st.burntTimer = BURNT_FIRE_DELAY;
+          st.extinguishProgress = 0;
+          newEvent = {
+            id: `${now}-fire-${st.key}`,
+            at: now,
+            type: 'fire_start',
+            x: st.col + 0.5,
+            y: st.row + 0.5,
+            text: '🔥 화재 발생!',
+            color: '#FF4D1F',
+          };
         }
       }
+      if (stoveDirty) {
+        patch[`stations/${st.key}`] = st;
+      }
+    }
+    if (burntChanged) {
+      patch.burntCount = group.burntCount;
+    }
 
-      // Dirty plates returning
-      const returnSt = Object.values(group.stations).find((s) => s.type === 'return');
-      for (let i = group.pendingDirtyPlates.length - 1; i >= 0; i -= 1) {
-        if (now >= (Number(group.pendingDirtyPlates[i].returnAt) || 0)) {
-          group.pendingDirtyPlates.splice(i, 1);
-          if (returnSt) returnSt.dirtyCount += 1;
+    // Dirty plates returning
+    const returnSt = Object.values(group.stations).find((s) => s.type === 'return');
+    let returnedPlates = 0;
+    for (let i = group.pendingDirtyPlates.length - 1; i >= 0; i -= 1) {
+      if (now >= (Number(group.pendingDirtyPlates[i].returnAt) || 0)) {
+        group.pendingDirtyPlates.splice(i, 1);
+        returnedPlates += 1;
+        if (returnSt) returnSt.dirtyCount += 1;
+      }
+    }
+    if (returnedPlates > 0) {
+      patch.pendingDirtyPlates = group.pendingDirtyPlates;
+      if (returnSt) {
+        patch[`stations/${returnSt.key}/dirtyCount`] = returnSt.dirtyCount;
+      }
+    }
+
+    // Order impatience & expiration penalty
+    let ordersChanged = group.orders.length > 0;
+    let expiredAny = false;
+    for (let i = group.orders.length - 1; i >= 0; i -= 1) {
+      const order = group.orders[i];
+      order.timeLeft -= dt;
+      const ratio = order.timeLeft / Math.max(1, order.timeLimit);
+      if (ratio <= 0.55 && ratio > 0.25 && (order.impatienceStage || 0) < 1) {
+        order.impatienceStage = 1;
+        newEvent = { id: `${now}-imp1-${order.uid}`, at: now, type: 'customer_impatient', level: 1 };
+      } else if (ratio <= 0.25 && ratio > 0 && (order.impatienceStage || 0) < 2) {
+        order.impatienceStage = 2;
+        newEvent = { id: `${now}-imp2-${order.uid}`, at: now, type: 'customer_impatient', level: 2 };
+      }
+      if (order.timeLeft <= 0) {
+        group.orders.splice(i, 1);
+        group.expiredCount += 1;
+        group.combo = 0;
+        group.score = Math.max(0, group.score - diff.expireScorePenalty);
+        expiredAny = true;
+        // Also shave 5s off remaining orders as cooperative penalty
+        for (const rem of group.orders) {
+          rem.timeLeft = Math.max(1, rem.timeLeft - 5);
+        }
+        newEvent = { id: `${now}-exp-${order.uid}`, at: now, type: 'expire', text: `-${diff.expireScorePenalty}점` };
+        if (group.orders.length === 0) {
+          group.autoOrderAt = Math.min(group.autoOrderAt || Infinity, now + AUTO_ORDER_EMPTY_DELAY * 1000);
+          patch.autoOrderAt = group.autoOrderAt;
         }
       }
+    }
+    if (expiredAny) {
+      patch.expiredCount = group.expiredCount;
+      patch.combo = group.combo;
+      patch.score = group.score;
+    }
 
-      // Order impatience & expiration penalty
-      for (let i = group.orders.length - 1; i >= 0; i -= 1) {
-        const order = group.orders[i];
-        order.timeLeft -= dt;
-        const ratio = order.timeLeft / Math.max(1, order.timeLimit);
-        if (ratio <= 0.55 && ratio > 0.25 && (order.impatienceStage || 0) < 1) {
-          order.impatienceStage = 1;
-          group.lastEvent = { id: `${now}-imp1-${order.uid}`, at: now, type: 'customer_impatient', level: 1 };
-        } else if (ratio <= 0.25 && ratio > 0 && (order.impatienceStage || 0) < 2) {
-          order.impatienceStage = 2;
-          group.lastEvent = { id: `${now}-imp2-${order.uid}`, at: now, type: 'customer_impatient', level: 2 };
-        }
-        if (order.timeLeft <= 0) {
-          group.orders.splice(i, 1);
-          group.expiredCount += 1;
-          group.combo = 0;
-          group.score = Math.max(0, group.score - diff.expireScorePenalty);
-          // Also shave 5s off remaining orders as cooperative penalty
-          for (const rem of group.orders) {
-            rem.timeLeft = Math.max(1, rem.timeLeft - 5);
-          }
-          group.lastEvent = { id: `${now}-exp-${order.uid}`, at: now, type: 'expire', text: `-${diff.expireScorePenalty}점` };
-          if (group.orders.length === 0) {
-            group.autoOrderAt = Math.min(group.autoOrderAt || Infinity, now + AUTO_ORDER_EMPTY_DELAY * 1000);
-          }
-        }
-      }
+    // Auto-order cadence
+    if (group.orders.length < MAX_ORDERS && now >= (group.autoOrderAt || 0)) {
+      const recipe = pickRandomRecipe(group.orders, group.orders.length === 0 && group.servedCount === 0);
+      const preset = DIFFICULTY_PRESETS[state.settings.difficultyPreset];
+      const usedCustomerIds = group.orders.map((o) => o.customer?.id).filter(Boolean);
+      group.orders.push(createOrder(recipe, group.nextOrderUid, {
+        orderTimeScale: (preset?.orderTimeScale || 1.0) * diff.orderTimeScale,
+        usedCustomerIds,
+      }));
+      group.nextOrderUid += 1;
+      group.autoOrderAt = now + diff.autoOrderInterval * 1000;
+      ordersChanged = true;
+      patch.nextOrderUid = group.nextOrderUid;
+      patch.autoOrderAt = group.autoOrderAt;
+    }
 
-      // Auto-order cadence
-      if (group.orders.length < MAX_ORDERS && now >= (group.autoOrderAt || 0)) {
-        const recipe = pickRandomRecipe(group.orders, group.orders.length === 0 && group.servedCount === 0);
-        const preset = DIFFICULTY_PRESETS[state.settings.difficultyPreset];
-        const usedCustomerIds = group.orders.map((o) => o.customer?.id).filter(Boolean);
-        group.orders.push(createOrder(recipe, group.nextOrderUid, {
-          orderTimeScale: (preset?.orderTimeScale || 1.0) * diff.orderTimeScale,
-          usedCustomerIds,
-        }));
-        group.nextOrderUid += 1;
-        group.autoOrderAt = now + diff.autoOrderInterval * 1000;
-      }
+    if (ordersChanged) {
+      patch.orders = group.orders;
+    }
+    if (newEvent) {
+      patch.lastEvent = newEvent;
+    }
 
-      return changed ? group : undefined;
-    });
+    leaderTickInFlight = true;
+    try {
+      await backend.update(`rooms/${roomCode}/groups/${myGroupId}`, patch);
+    } finally {
+      leaderTickInFlight = false;
+    }
   }
 
   function pickQuizFromRoom() {
@@ -5261,18 +5353,35 @@ export function createCloudStore(options = {}) {
       me.targetStationKey = findTargetStationKey(state, me);
       if (me.targetStationKey !== prevTarget) notify();
 
-      // Throttle local position writes (~80ms) — never touches heldItem!
+      // Dirty-checked throttled local position writes (~90ms when moving, immediate on stop, 2s heartbeat)
       posSyncAccum += dt;
-      if (posSyncAccum >= 0.08 && roomCode && myGroupId) {
-        posSyncAccum = 0;
-        backend.update(`rooms/${roomCode}/groups/${myGroupId}/players/${localUid}`, {
-          x: Number(me.x.toFixed(3)),
-          y: Number(me.y.toFixed(3)),
-          facingX: Number(me.facingX.toFixed(2)),
-          facingY: Number(me.facingY.toFixed(2)),
-          moving: me.moving,
-          updatedAt: now,
-        }).catch(() => {});
+      if (roomCode && myGroupId) {
+        const px = Number(me.x.toFixed(3));
+        const py = Number(me.y.toFixed(3));
+        const fx = Number(me.facingX.toFixed(2));
+        const fy = Number(me.facingY.toFixed(2));
+        const mv = Boolean(me.moving);
+        const posChanged = !lastSentPos
+          || lastSentPos.x !== px
+          || lastSentPos.y !== py
+          || lastSentPos.fx !== fx
+          || lastSentPos.fy !== fy
+          || lastSentPos.mv !== mv;
+        const justStopped = Boolean(lastSentPos && lastSentPos.mv && !mv);
+        const needsHeartbeat = now - lastPosSentAt >= 2000;
+        if ((posChanged && posSyncAccum >= 0.09) || justStopped || needsHeartbeat) {
+          posSyncAccum = 0;
+          lastSentPos = { x: px, y: py, fx, fy, mv };
+          lastPosSentAt = now;
+          backend.update(`rooms/${roomCode}/groups/${myGroupId}/players/${localUid}`, {
+            x: px,
+            y: py,
+            facingX: fx,
+            facingY: fy,
+            moving: mv,
+            updatedAt: now,
+          }).catch((err) => reportSyncError('pos', err));
+        }
       }
 
       // Throttled hold-to-work pulse (~180ms), paused while stunned without clearing holdingInteract
@@ -5312,11 +5421,20 @@ export function createCloudStore(options = {}) {
       flushMemberStats().catch(() => {});
     }
 
+    // Smooth client-side order timer interpolation between leader syncs (leader remains authoritative for expiry)
+    if (!inCountdown && Array.isArray(state.orders) && state.orders.length > 0) {
+      for (const order of state.orders) {
+        if (typeof order.timeLeft === 'number' && order.timeLeft > 0.1) {
+          order.timeLeft = Math.max(0.1, order.timeLeft - dt);
+        }
+      }
+    }
+
     // Elected group leader maintenance (stove, dirty plates, order timers)
     leaderTickAccum += dt;
-    if (leaderTickAccum >= 0.42) {
+    if (leaderTickAccum >= 0.45 && !leaderTickInFlight) {
       leaderTickAccum = 0;
-      runLeaderMaintenance().catch(() => {});
+      runLeaderMaintenance().catch((err) => reportSyncError('leader', err));
     }
 
     if (state.toast) {
