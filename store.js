@@ -3359,23 +3359,26 @@ export function createCloudStore(options = {}) {
             moveWithCollision(state, mergedLocal, Number(p.knockbackX) || 0, Number(p.knockbackY) || 0);
           }
           posSyncAccum = 0.08;
+          lastSentPos = null;
         }
         nextPlayers[uid] = mergedLocal;
       } else if (prev) {
+        const keepLivePos = state.phase === 'playing' && prev.hasLivePos && remoteKbSeq <= (prev.knockbackSeq || 0);
         nextPlayers[uid] = {
           ...prev,
           name: p.name || prev.name,
           color: p.color || prev.color,
           online: p.online !== false,
           heldItem: p.heldItem,
-          targetX: Number.isFinite(Number(p.x)) ? Number(p.x) : prev.targetX,
-          targetY: Number.isFinite(Number(p.y)) ? Number(p.y) : prev.targetY,
-          netVx: Number.isFinite(Number(p.vx)) ? Number(p.vx) : 0,
-          netVy: Number.isFinite(Number(p.vy)) ? Number(p.vy) : 0,
-          lastNetAt: now,
-          facingX: p.facingX ?? prev.facingX,
-          facingY: p.facingY ?? prev.facingY,
-          moving: Boolean(p.moving),
+          targetX: keepLivePos ? prev.targetX : (Number.isFinite(Number(p.x)) ? Number(p.x) : prev.targetX),
+          targetY: keepLivePos ? prev.targetY : (Number.isFinite(Number(p.y)) ? Number(p.y) : prev.targetY),
+          netVx: keepLivePos ? (prev.netVx || 0) : (Number.isFinite(Number(p.vx)) ? Number(p.vx) : 0),
+          netVy: keepLivePos ? (prev.netVy || 0) : (Number.isFinite(Number(p.vy)) ? Number(p.vy) : 0),
+          lastNetAt: keepLivePos ? (prev.lastNetAt || now) : now,
+          facingX: keepLivePos ? prev.facingX : (p.facingX ?? prev.facingX),
+          facingY: keepLivePos ? prev.facingY : (p.facingY ?? prev.facingY),
+          moving: keepLivePos ? Boolean(prev.moving) : Boolean(p.moving),
+          hasLivePos: state.phase === 'playing' ? Boolean(prev.hasLivePos) : false,
           stunUntil: remoteStunUntil,
           stunImmuneUntil: remoteImmuneUntil,
           stunTimer: remoteStunUntil > now ? (remoteStunUntil - now) / 1000 : 0,
@@ -3499,10 +3502,10 @@ export function createCloudStore(options = {}) {
       prev.netVx = Number.isFinite(Number(p.vx)) ? Number(p.vx) : 0;
       prev.netVy = Number.isFinite(Number(p.vy)) ? Number(p.vy) : 0;
       prev.lastNetAt = now;
+      prev.hasLivePos = true;
       if (Number.isFinite(Number(p.facingX))) prev.facingX = Number(p.facingX);
       if (Number.isFinite(Number(p.facingY))) prev.facingY = Number(p.facingY);
       prev.moving = Boolean(p.moving);
-      prev.online = p.online !== false;
     }
   }
 
@@ -3561,6 +3564,11 @@ export function createCloudStore(options = {}) {
           state.localPlayerStats = makeEmptyActionStats();
           pendingStatsPatch = { interactions: 0, served: 0, washed: 0, chopped: 0, dashed: 0, bonked: 0 };
           emit({ type: 'start' });
+        }
+        for (const pl of Object.values(state.players)) {
+          pl.hasLivePos = false;
+          pl.netVx = 0;
+          pl.netVy = 0;
         }
         // Snap local player to synchronized spawn & reset movement/dash/buff/stun flags
         const p = roomGroups?.[myGroupId]?.players?.[localUid];
@@ -5424,7 +5432,8 @@ export function createCloudStore(options = {}) {
       me.targetStationKey = findTargetStationKey(state, me);
       if (me.targetStationKey !== prevTarget) notify();
 
-      // Dirty-checked 12.5Hz (80ms) local position + velocity writes while moving (classroom Wi-Fi AP friendly), immediate on stop, 2s heartbeat
+      // Isolated position channel (`rooms/{code}/pos/{gid}/{uid}`): completely decoupled from `groups/{gid}` transactions!
+      // Dirty-checked ~15Hz (65ms) while moving, immediate on stop, 2s heartbeat while idle.
       posSyncAccum += dt;
       if (roomCode && myGroupId) {
         const px = Number(me.x.toFixed(3));
@@ -5442,11 +5451,11 @@ export function createCloudStore(options = {}) {
           || lastSentPos.mv !== mv;
         const justStopped = Boolean(lastSentPos && lastSentPos.mv && !mv);
         const needsHeartbeat = now - lastPosSentAt >= 2000;
-        if ((posChanged && posSyncAccum >= 0.08) || justStopped || needsHeartbeat) {
+        if ((posChanged && posSyncAccum >= 0.065) || justStopped || needsHeartbeat) {
           posSyncAccum = 0;
           lastSentPos = { x: px, y: py, fx, fy, mv };
           lastPosSentAt = now;
-          backend.update(`rooms/${roomCode}/groups/${myGroupId}/players/${localUid}`, {
+          backend.update(`rooms/${roomCode}/pos/${myGroupId}/${localUid}`, {
             x: px,
             y: py,
             vx,
@@ -5608,12 +5617,9 @@ export function createCloudStore(options = {}) {
           notify();
         }
       }),
-      backend.subscribe(`rooms/${targetCode}/groups/${targetGroupId}/players`, (playersMap) => {
-        if (!playersMap) return;
-        if (roomGroups[targetGroupId]) {
-          roomGroups[targetGroupId].players = playersMap;
-        }
-        syncRemotePlayersFast(playersMap);
+      backend.subscribe(`rooms/${targetCode}/pos/${targetGroupId}`, (posMap) => {
+        if (!posMap) return;
+        syncRemotePlayersFast(posMap);
       }),
       backend.subscribe(`rooms/${targetCode}/groups/${targetGroupId}`, (grp) => {
         if (!grp) return;
@@ -6092,14 +6098,24 @@ export function createCloudStore(options = {}) {
       const presetSettings = {
         difficultyPreset: room.meta.difficultyPreset || 'normal',
       };
+      room.pos = {};
       if (room.groups) {
         for (const [gid, gObj] of Object.entries(room.groups)) {
           room.groups[gid] = buildInitialGroupState(gid, gObj.name || gid, gObj.players, presetSettings, startAt);
-          if (room.members) {
-            for (const [uid, pl] of Object.entries(room.groups[gid].players || {})) {
-              if (room.members[uid] && pl?.color) {
-                room.members[uid].color = pl.color;
-              }
+          room.pos[gid] = {};
+          for (const [uid, pl] of Object.entries(room.groups[gid].players || {})) {
+            room.pos[gid][uid] = {
+              x: pl.x,
+              y: pl.y,
+              vx: 0,
+              vy: 0,
+              facingX: pl.facingX ?? 0,
+              facingY: pl.facingY ?? -1,
+              moving: false,
+              updatedAt: startAt,
+            };
+            if (room.members && room.members[uid] && pl?.color) {
+              room.members[uid].color = pl.color;
             }
           }
         }
