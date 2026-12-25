@@ -3086,6 +3086,8 @@ export function createCloudStore(options = {}) {
   let holdSyncAccum = 0;
   let leaderTickAccum = 0;
   let leaderTickInFlight = false;
+  let holdWorkInFlight = false;
+  let interactInFlight = false;
   let lastSentPos = null;
   let lastPosSentAt = 0;
   let lastWorldSig = null;
@@ -3533,6 +3535,8 @@ export function createCloudStore(options = {}) {
         dashCollisionInFlight = false;
         throwInFlight = false;
         leaderTickInFlight = false;
+        holdWorkInFlight = false;
+        interactInFlight = false;
         lastSentPos = null;
         lastPosSentAt = 0;
         lastWorldSig = null;
@@ -4398,62 +4402,13 @@ export function createCloudStore(options = {}) {
     let newEvent = null;
     let burntChanged = false;
 
-    // Stove cook/burn/fire (never spreads to adjacent tiles)
+    // Collect active stoves to advance via isolated per-station transactions
+    // (prevents overwriting a player's pickup/drop or colliding with chopping/orders)
+    const activeStoveKeys = [];
     for (const st of Object.values(group.stations)) {
-      if (st.type !== 'stove' || !st.item || st.onFire) continue;
-      let stoveDirty = false;
-      const rule = getCookResult(st.item);
-      if (rule) {
-        const dur = st.cookTime || state.settings.cookTime || rule.cookTime;
-        st.cookProgress = clamp(st.cookProgress + dt / dur, 0, 1);
-        stoveDirty = true;
-        if (st.cookProgress >= 1) {
-          st.item = makeIngredient(st.item.id, rule.nextState);
-          st.cookProgress = 0;
-          st.burnProgress = 0;
-          st.burntTimer = 0;
-          st.extinguishProgress = 0;
-          st.burnTime = (state.settings.burnGrace || rule.burnTime) * diff.burnGraceScale;
-          newEvent = { id: `${now}-ck`, at: now, type: 'cook_done', x: st.col + 0.5, y: st.row + 0.5, text: '조리 완성!', color: '#F2A93B' };
-        }
-      } else if (isCookedOnStove(st.item)) {
-        const bDur = st.burnTime || (state.settings.burnGrace || 6.5) * diff.burnGraceScale;
-        st.burnProgress = clamp(st.burnProgress + dt / bDur, 0, 1);
-        stoveDirty = true;
-        if (st.burnProgress >= 1) {
-          st.item = makeIngredient(st.item.id, 'burnt');
-          st.burnProgress = 0;
-          st.burntTimer = 0;
-          st.onFire = false;
-          st.extinguishProgress = 0;
-          group.burntCount += 1;
-          burntChanged = true;
-          newEvent = { id: `${now}-bn`, at: now, type: 'burn', x: st.col + 0.5, y: st.row + 0.5, text: '탔어요!', color: '#C83E37' };
-        }
-      } else if (st.item.state === 'burnt' && !st.onFire) {
-        st.burntTimer = (st.burntTimer || 0) + dt;
-        stoveDirty = true;
-        if (st.burntTimer >= BURNT_FIRE_DELAY) {
-          st.onFire = true;
-          st.burntTimer = BURNT_FIRE_DELAY;
-          st.extinguishProgress = 0;
-          newEvent = {
-            id: `${now}-fire-${st.key}`,
-            at: now,
-            type: 'fire_start',
-            x: st.col + 0.5,
-            y: st.row + 0.5,
-            text: '🔥 화재 발생!',
-            color: '#FF4D1F',
-          };
-        }
+      if (st.type === 'stove' && st.item && !st.onFire) {
+        activeStoveKeys.push(st.key);
       }
-      if (stoveDirty) {
-        patch[`stations/${st.key}`] = st;
-      }
-    }
-    if (burntChanged) {
-      patch.burntCount = group.burntCount;
     }
 
     // Dirty plates returning
@@ -4535,6 +4490,86 @@ export function createCloudStore(options = {}) {
 
     leaderTickInFlight = true;
     try {
+      const stovePromises = activeStoveKeys.map(async (stKey) => {
+        const baseSt = parsedBase.stations[stKey];
+        if (!baseSt) return;
+        let stoveEvent = null;
+        let didBurn = false;
+        const txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}/stations/${stKey}`, (rawSt) => {
+          stoveEvent = null;
+          didBurn = false;
+          if (!rawSt) return undefined;
+          const st = normalizeStationData(baseSt, rawSt);
+          if (st.type !== 'stove' || !st.item || st.onFire) return undefined;
+          const rule = getCookResult(st.item);
+          if (rule) {
+            const dur = st.cookTime || state.settings.cookTime || rule.cookTime;
+            st.cookProgress = clamp(st.cookProgress + dt / dur, 0, 1);
+            if (st.cookProgress >= 1) {
+              st.item = makeIngredient(st.item.id, rule.nextState);
+              st.cookProgress = 0;
+              st.burnProgress = 0;
+              st.burntTimer = 0;
+              st.extinguishProgress = 0;
+              st.burnTime = (state.settings.burnGrace || rule.burnTime) * diff.burnGraceScale;
+              stoveEvent = { id: `${now}-ck-${stKey}`, at: now, type: 'cook_done', x: st.col + 0.5, y: st.row + 0.5, text: '조리 완성!', color: '#F2A93B' };
+            }
+            return st;
+          }
+          if (isCookedOnStove(st.item)) {
+            const bDur = st.burnTime || (state.settings.burnGrace || 6.5) * diff.burnGraceScale;
+            st.burnProgress = clamp(st.burnProgress + dt / bDur, 0, 1);
+            if (st.burnProgress >= 1) {
+              st.item = makeIngredient(st.item.id, 'burnt');
+              st.burnProgress = 0;
+              st.burntTimer = 0;
+              st.onFire = false;
+              st.extinguishProgress = 0;
+              didBurn = true;
+              stoveEvent = { id: `${now}-bn-${stKey}`, at: now, type: 'burn', x: st.col + 0.5, y: st.row + 0.5, text: '탔어요!', color: '#C83E37' };
+            }
+            return st;
+          }
+          if (st.item.state === 'burnt' && !st.onFire) {
+            st.burntTimer = (st.burntTimer || 0) + dt;
+            if (st.burntTimer >= BURNT_FIRE_DELAY) {
+              st.onFire = true;
+              st.burntTimer = BURNT_FIRE_DELAY;
+              st.extinguishProgress = 0;
+              stoveEvent = {
+                id: `${now}-fire-${stKey}`,
+                at: now,
+                type: 'fire_start',
+                x: st.col + 0.5,
+                y: st.row + 0.5,
+                text: '🔥 화재 발생!',
+                color: '#FF4D1F',
+              };
+            }
+            return st;
+          }
+          return undefined;
+        });
+        if (txRes.committed) {
+          if (didBurn) {
+            group.burntCount += 1;
+            burntChanged = true;
+          }
+          if (stoveEvent) {
+            newEvent = stoveEvent;
+          }
+        }
+      });
+
+      if (stovePromises.length > 0) {
+        await Promise.all(stovePromises);
+      }
+      if (burntChanged) {
+        patch.burntCount = group.burntCount;
+      }
+      if (newEvent) {
+        patch.lastEvent = newEvent;
+      }
       await backend.update(`rooms/${roomCode}/groups/${myGroupId}`, patch);
     } finally {
       leaderTickInFlight = false;
@@ -4552,7 +4587,7 @@ export function createCloudStore(options = {}) {
   }
 
   async function handleInteractPressCloud() {
-    if (!roomCode || !myGroupId || state.phase !== 'playing' || state.paused || state.activeQuiz) return;
+    if (interactInFlight || !roomCode || !myGroupId || state.phase !== 'playing' || state.paused || state.activeQuiz) return;
     if (serverNow() < (Number(roomMeta?.startAt) || 0)) return;
     const player = state.players[localUid];
     if (!player || isStunned(player)) return;
@@ -4614,7 +4649,10 @@ export function createCloudStore(options = {}) {
     }
 
     let lastOutcome = null;
-    const txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
+    interactInFlight = true;
+    let txRes = { committed: false, value: null };
+    try {
+      txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
       lastOutcome = null;
       if (!raw) return undefined;
       const group = normalizeGroupForTx(raw);
@@ -4635,7 +4673,12 @@ export function createCloudStore(options = {}) {
       lastOutcome = out;
       if (!out.changed) return undefined;
       return group;
-    });
+      });
+    } catch (err) {
+      reportSyncError('interact', err);
+    } finally {
+      interactInFlight = false;
+    }
 
     if (txRes.committed && lastOutcome?.stat) {
       pendingStatsPatch.interactions += lastOutcome.stat.interactions || 0;
@@ -4654,11 +4697,13 @@ export function createCloudStore(options = {}) {
   }
 
   async function handleHoldWorkPulse(dt) {
-    if (!roomCode || !myGroupId || state.phase !== 'playing' || state.paused || state.activeQuiz) return;
+    if (holdWorkInFlight || !roomCode || !myGroupId || state.phase !== 'playing' || state.paused || state.activeQuiz) return;
     const player = state.players[localUid];
     if (!player || isStunned(player) || !player.holdingInteract || !player.targetStationKey) return;
-    const st = state.stations[player.targetStationKey];
-    if (!st) return;
+    const targetKey = player.targetStationKey;
+    const st = state.stations[targetKey];
+    const baseSt = parsedBase.stations[targetKey];
+    if (!st || !baseSt) return;
     const canExtinguish = Boolean(player.heldItem?.kind === 'extinguisher' && st.type === 'stove' && st.onFire);
     if (!canExtinguish && player.heldItem) return;
     const canChop = st.type === 'chopping' && st.item && getChopResult(st.item);
@@ -4666,89 +4711,110 @@ export function createCloudStore(options = {}) {
     const canWash = st.type === 'sink' && st.dirtyCount > 0;
     if (!canChop && !canMix && !canWash && !canExtinguish) return;
 
+    holdWorkInFlight = true;
     let didWash = false;
     let didChop = false;
-    const txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}`, (raw) => {
-      didWash = false;
-      didChop = false;
-      if (!raw) return undefined;
-      const group = normalizeGroupForTx(raw);
-      const gSt = group.stations[player.targetStationKey];
-      const gPl = group.players[localUid];
-      const now = serverNow();
-      if (!gSt) return undefined;
-      if (canExtinguish && gSt.type === 'stove' && gSt.onFire && gPl?.heldItem?.kind === 'extinguisher') {
-        gSt.extinguishProgress = clamp((gSt.extinguishProgress || 0) + dt / EXTINGUISH_DURATION, 0, 1);
-        gSt.lastWorkedAt = now;
-        if (gSt.extinguishProgress >= 1) {
-          gSt.onFire = false;
-          gSt.extinguishProgress = 0;
-          gSt.burntTimer = 0;
-          gSt.burnProgress = 0;
-          gSt.cookProgress = 0;
-          gSt.cookTime = 0;
-          gSt.burnTime = 0;
-          gSt.item = null;
-          group.lastEvent = {
-            id: `${now}-ext-${gSt.key}`,
-            at: now,
-            type: 'fire_extinguished',
-            x: gSt.col + 0.5,
-            y: gSt.row + 0.5,
-            text: '🔥 불 껐다!',
-            color: '#2E9FD6',
-          };
-        } else {
-          group.lastEvent = {
-            id: `${now}-spr-${gSt.key}`,
-            at: now,
-            type: 'extinguish_spray',
-            x: gSt.col + 0.5,
-            y: gSt.row + 0.5,
-            fromX: player.x,
-            fromY: player.y,
-          };
+    let workEvent = null;
+    let txRes = { committed: false, value: null };
+    try {
+      // Isolated per-station transaction: NEVER collides with leader order ticks or other stations!
+      txRes = await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}/stations/${targetKey}`, (rawSt) => {
+        didWash = false;
+        didChop = false;
+        workEvent = null;
+        if (!rawSt) return undefined;
+        const gSt = normalizeStationData(baseSt, rawSt);
+        const now = serverNow();
+        if (canExtinguish && gSt.type === 'stove' && gSt.onFire) {
+          gSt.extinguishProgress = clamp((gSt.extinguishProgress || 0) + dt / EXTINGUISH_DURATION, 0, 1);
+          gSt.lastWorkedAt = now;
+          if (gSt.extinguishProgress >= 1) {
+            gSt.onFire = false;
+            gSt.extinguishProgress = 0;
+            gSt.burntTimer = 0;
+            gSt.burnProgress = 0;
+            gSt.cookProgress = 0;
+            gSt.cookTime = 0;
+            gSt.burnTime = 0;
+            gSt.item = null;
+            workEvent = {
+              id: `${now}-ext-${gSt.key}`,
+              at: now,
+              type: 'fire_extinguished',
+              x: gSt.col + 0.5,
+              y: gSt.row + 0.5,
+              text: '🔥 불 껐다!',
+              color: '#2E9FD6',
+            };
+          } else {
+            workEvent = {
+              id: `${now}-spr-${gSt.key}`,
+              at: now,
+              type: 'extinguish_spray',
+              x: gSt.col + 0.5,
+              y: gSt.row + 0.5,
+              fromX: player.x,
+              fromY: player.y,
+            };
+          }
+          return gSt;
         }
-        return group;
-      }
-      if (canChop && getChopResult(gSt.item)) {
-        const rate = 1 / (state.settings.chopTaps * 0.34);
-        gSt.progress = clamp(gSt.progress + dt * rate, 0, 1);
-        gSt.lastWorkedAt = now;
-        if (gSt.progress >= 1) {
-          gSt.item = makeIngredient(gSt.item.id, getChopResult(gSt.item).nextState);
-          gSt.progress = 0;
-          didChop = true;
-          group.lastEvent = { id: `${now}-chd`, at: now, type: 'chop_done', x: gSt.col + 0.5, y: gSt.row + 0.5, text: '손질 완성!', color: '#4CA95F' };
+        if (canChop && getChopResult(gSt.item)) {
+          const rate = 1 / (state.settings.chopTaps * 0.34);
+          gSt.progress = clamp(gSt.progress + dt * rate, 0, 1);
+          gSt.lastWorkedAt = now;
+          if (gSt.progress >= 1) {
+            gSt.item = makeIngredient(gSt.item.id, getChopResult(gSt.item).nextState);
+            gSt.progress = 0;
+            didChop = true;
+            workEvent = { id: `${now}-chd`, at: now, type: 'chop_done', x: gSt.col + 0.5, y: gSt.row + 0.5, text: '손질 완성!', color: '#4CA95F' };
+          }
+          return gSt;
         }
-        return group;
-      }
-      if (canMix && getMixResult(gSt.item)) {
-        gSt.progress = clamp(gSt.progress + dt * MIX_HOLD_RATE, 0, 1);
-        gSt.lastWorkedAt = now;
-        if (gSt.progress >= 1) {
-          gSt.item = makeIngredient(gSt.item.id, getMixResult(gSt.item).nextState);
-          gSt.progress = 0;
-          group.lastEvent = { id: `${now}-mxd`, at: now, type: 'mix_done', x: gSt.col + 0.5, y: gSt.row + 0.5, text: '믹서 완성!', color: '#D9436D' };
+        if (canMix && getMixResult(gSt.item)) {
+          gSt.progress = clamp(gSt.progress + dt * MIX_HOLD_RATE, 0, 1);
+          gSt.lastWorkedAt = now;
+          if (gSt.progress >= 1) {
+            gSt.item = makeIngredient(gSt.item.id, getMixResult(gSt.item).nextState);
+            gSt.progress = 0;
+            workEvent = { id: `${now}-mxd`, at: now, type: 'mix_done', x: gSt.col + 0.5, y: gSt.row + 0.5, text: '믹서 완성!', color: '#D9436D' };
+          }
+          return gSt;
         }
-        return group;
-      }
-      if (canWash && gSt.dirtyCount > 0) {
-        gSt.washProgress = clamp(gSt.washProgress + dt * WASH_HOLD_RATE, 0, 1);
-        gSt.lastWorkedAt = now;
-        if (gSt.washProgress >= 1) {
-          gSt.dirtyCount -= 1;
-          gSt.washProgress = 0;
-          group.washedCount += 1;
-          const ps = Object.values(group.stations).find((s) => s.type === 'plates');
-          if (ps) ps.plateCount += 1;
-          didWash = true;
-          group.lastEvent = { id: `${now}-wsd`, at: now, type: 'wash_done', x: gSt.col + 0.5, y: gSt.row + 0.5, text: '깨끗한 접시 +1', color: '#3A97D4' };
+        if (canWash && gSt.dirtyCount > 0) {
+          gSt.washProgress = clamp(gSt.washProgress + dt * WASH_HOLD_RATE, 0, 1);
+          gSt.lastWorkedAt = now;
+          if (gSt.washProgress >= 1) {
+            gSt.dirtyCount -= 1;
+            gSt.washProgress = 0;
+            didWash = true;
+            workEvent = { id: `${now}-wsd`, at: now, type: 'wash_done', x: gSt.col + 0.5, y: gSt.row + 0.5, text: '깨끗한 접시 +1', color: '#3A97D4' };
+          }
+          return gSt;
         }
-        return group;
+        return undefined;
+      });
+
+      if (txRes.committed) {
+        if (didWash) {
+          const plateSt = Object.values(state.stations).find((s) => s.type === 'plates');
+          if (plateSt) {
+            await backend.runTransaction(`rooms/${roomCode}/groups/${myGroupId}/stations/${plateSt.key}/plateCount`, (cur) => (Number(cur) || 0) + 1);
+          }
+          await backend.update(`rooms/${roomCode}/groups/${myGroupId}`, {
+            washedCount: (Number(state.washedCount) || 0) + 1,
+            ...(workEvent ? { lastEvent: workEvent } : {}),
+          });
+        } else if (workEvent) {
+          await backend.update(`rooms/${roomCode}/groups/${myGroupId}`, { lastEvent: workEvent });
+        }
       }
-      return undefined;
-    });
+    } catch (err) {
+      reportSyncError('hold', err);
+    } finally {
+      holdWorkInFlight = false;
+    }
+
     if (txRes.committed && didChop) {
       pendingStatsPatch.chopped += 1;
       bumpLocalRoundStat('chopped', 1);
@@ -5477,10 +5543,10 @@ export function createCloudStore(options = {}) {
           me.workingStationKey = null;
         }
         holdSyncAccum += dt;
-        if (holdSyncAccum >= 0.18) {
+        if (holdSyncAccum >= 0.18 && !holdWorkInFlight) {
           const pulseDt = holdSyncAccum;
           holdSyncAccum = 0;
-          handleHoldWorkPulse(pulseDt).catch(() => {});
+          handleHoldWorkPulse(pulseDt).catch((err) => reportSyncError('hold', err));
         }
       } else {
         if (me.heldItem?.kind === 'extinguisher') me.workingStationKey = null;
