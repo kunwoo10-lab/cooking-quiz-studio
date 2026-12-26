@@ -211,6 +211,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     if (uiTimer) { clearInterval(uiTimer); uiTimer = null; }
     if (roomUnsub) { roomUnsub(); roomUnsub = null; }
     if (connUnsub) { connUnsub(); connUnsub = null; }
+    cloud.dispose?.();
     cloud = null;
   }
 
@@ -333,6 +334,10 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
   function initCloudInstance(useDemo = false) {
     if (roomUnsub) { roomUnsub(); roomUnsub = null; }
     if (connUnsub) { connUnsub(); connUnsub = null; }
+    if (cloud) {
+      cloud.dispose?.();
+      cloud = null;
+    }
 
     const backend = useDemo || !isFirebaseConfigured(FIREBASE_CONFIG)
       ? createMemoryRtdbBackend(demoSharedRoot)
@@ -417,7 +422,7 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
           && autoEndStartAt !== snap.meta.startAt
         ) {
           autoEndStartAt = snap.meta.startAt;
-          cloud.endRoomGame();
+          cloud.endRoomGame().catch(() => {});
         }
       }
     }, 150);
@@ -502,9 +507,13 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
         moveBtn.textContent = '이 모둠으로 이동';
         moveBtn.disabled = players.length >= snap.meta.maxPerGroup;
         moveBtn.addEventListener('click', async () => {
-          const res = await cloud.switchGroup(gid);
-          if (!res.ok) setStatus(res.error, 'danger');
-          else setStatus(`${grp.name}으로 이동했습니다.`, 'ok');
+          try {
+            const res = await cloud.switchGroup(gid);
+            if (!res.ok) setStatus(res.error, 'danger');
+            else setStatus(`${grp.name}으로 이동했습니다.`, 'ok');
+          } catch (err) {
+            setStatus(err?.message || '모둠을 이동하지 못했습니다.', 'danger');
+          }
         });
         card.appendChild(moveBtn);
       }
@@ -1375,6 +1384,8 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     btnMonEnd.disabled = true;
     try {
       await cloud.endRoomGame();
+    } catch (err) {
+      if (showNotice) showNotice(err?.message || '라운드를 종료하지 못했습니다.', 'danger');
     } finally {
       roundActionBusy = false;
       btnMonEnd.disabled = false;
@@ -1387,6 +1398,8 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     btnMonRestart.disabled = true;
     try {
       await cloud.startRoomGame();
+    } catch (err) {
+      if (showNotice) showNotice(err?.message || '새 라운드를 시작하지 못했습니다.', 'danger');
     } finally {
       roundActionBusy = false;
       btnMonRestart.disabled = false;
@@ -1415,7 +1428,11 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     if (roomUnsub) { roomUnsub(); roomUnsub = null; }
     if (connUnsub) { connUnsub(); connUnsub = null; }
     if (cloud) {
-      await cloud.leaveRoom();
+      try {
+        await cloud.leaveRoom();
+      } finally {
+        cloud.dispose?.();
+      }
     }
     cloud = null;
     foundRoomInfo = null;
@@ -1448,19 +1465,27 @@ export function createClassroomController({ onAttachStore, onReturnSolo, getCurr
     const snap = cloud?.getRoomSnapshot();
     const wasSquad = snap?.roomType === 'squad';
     const wasHost = Boolean(snap?.isHost);
-    await leaveActiveRoom();
-    if (wasSquad) {
-      showTab(loadSquadRoomAllowed() ? 'squad' : 'student');
-      setStatus(wasHost ? '소규모 모둠방을 종료하고 나왔습니다.' : '소규모 모둠방에서 나왔습니다.', 'info');
-    } else {
-      showTab('teacher');
-      setStatus('학급방에서 나왔습니다.', 'info');
+    try {
+      await leaveActiveRoom();
+      if (wasSquad) {
+        showTab(loadSquadRoomAllowed() ? 'squad' : 'student');
+        setStatus(wasHost ? '소규모 모둠방을 종료하고 나왔습니다.' : '소규모 모둠방에서 나왔습니다.', 'info');
+      } else {
+        showTab('teacher');
+        setStatus('학급방에서 나왔습니다.', 'info');
+      }
+    } catch (err) {
+      setStatus(err?.message || '방에서 나오는 중 오류가 발생했습니다.', 'danger');
     }
   });
 
   btnMonLeave.addEventListener('click', async () => {
-    await leaveActiveRoom();
-    close();
+    try {
+      await leaveActiveRoom();
+      close();
+    } catch (err) {
+      if (showNotice) showNotice(err?.message || '방에서 나오는 중 오류가 발생했습니다.', 'danger');
+    }
   });
 
   tabTeacher.addEventListener('click', () => showTab('teacher'));

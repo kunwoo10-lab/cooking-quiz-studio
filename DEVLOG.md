@@ -1,5 +1,32 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.9.8 업데이트 — 멀티플레이 동시성·리더 승계·동기화 안정화 종합 패치 (B1~B11) (`main`)
+
+- **리더 유지보수 경합 해소 & Spark 경량화 유지 (B1, `store.js`)**:
+  - 주문 객체에 선택적 `syncedAt` 타임스탬프와 `getOrderElapsedSec()` 보정 헬퍼를 추가(`localStore` 무변경)해, 평소 0.45초 리더 틱에서는 `lastTickAt`(및 화덕 이벤트 시 `lastEvent`)만 경량 `backend.update()`로 기록하고 `orders` 덮어쓰기를 제거.
+  - 주문 단계 전환(`impatienceStage`), 만료, 신규 주문 생성(또는 레거시 `syncedAt` 미보유 주문) 같은 실제 변경이 발생했을 때만 `groups/{gid}` 원자 트랜잭션을 실행해 서빙된 주문 부활·`+30초` 시간 연장 증발·동시 추가 주문 삭제를 차단.
+  - v4.9.7의 화덕 개별 스테이션 트랜잭션(`groups/{gid}/stations/{key}`)을 그대로 유지하고, 탄 음식 `burntCount` 증가와 반납 접시(`pendingDirtyPlates` → `stations/{ret}/dirtyCount`)도 원자 서브 트랜잭션으로 분리.
+- **실시간 `pos` 채널 정확도 및 교사 모니터 분리 (B2·B3, `store.js`)**:
+  - `remotePosCache`를 도입해 `commitThrowItemCloud()`가 `pos` 채널의 최신 팀원 좌표로 패스 캐치를 판정하고, `commitDashCollision()`도 관측된 라이브 좌표(`targetLivePos`) 기준으로 넉백 계산 및 즉시 정지 좌표(`flushStoppedPos()`) 전송.
+  - 교사 `createRoom()` 구독을 `meta`·`quizSet`·`members`·`groups` 4개 경로로 분리해 고빈도 `rooms/{code}/pos` 트래픽 수신을 완전히 제외.
+- **리더 자동 승계·재접속 복구 & 2라운드 재시작 안정화 (B4·B5·B6·B7, `store.js`)**:
+  - 기존 리더 하트비트가 멈춘 경우 후순위 온라인 팀원이 시차(`2200 + myIdx * 1200`ms) 후 자동 승계하고, 상위 리더가 복귀하면 즉시 양보하도록 구현.
+  - 네트워크 재연결 시 `onDisconnect`를 재등록하고 `members/$uid` 및 `groups/$gid/players/$uid`의 `online: true`를 자동 복구.
+  - 시간 연장 퀴즈 `lastEvent`와 소화 거품 이벤트 좌표에 `getSafeActorCoords()`를 적용해 `undefined` 쓰기를 원천 차단하고, `applyGroupInteraction('serving')`·`commitGroupOrder`·`commitGroupServeWithQuiz`의 러시 `×1.5` 판정에 `groupTimeOffsetSec`를 반영.
+  - `playing → playing` 새 라운드(`startAt` 변경) 및 `meta`가 `groups/{gid}`보다 먼저 도착하는 경우에도 모든 인플라이트 플래그를 초기화하고 `pendingRoundSpawnSnap`으로 2라운드 스폰 좌표에 정확히 맞춤.
+- **상호작용 교차 잠금·리소스 해제·소화기/서빙 안전화 & 문서 동기화 (B8~B11, `store.js`, `classroom.js`, `game.js`, `studio.js`, `index.html`, `FIREBASE_SETUP.md`)**:
+  - `handleInteractPressCloud`·`handleHoldWorkPulse`·`tick()` 홀드 펄스·`commitThrowItemCloud` 간 교차 잠금을 추가하고, 설거지 `washedCount` 원자 증가 및 `plateCount` 트랜잭션 2회 재시도/실패 시 `sink.dirtyCount` 롤백으로 접시 유실 방지.
+  - `cloudStore.dispose()` 추가 및 `reconnectBannerTimer`·`connUnsub` 해제로 리스너 누수 차단, 플레이 중 학생의 `members` 갱신 시 불필요한 `notifyRoom()` 생략.
+  - 오프라인 유저가 들고 있던 소화기 자동 회수(중복 생성 방지), 퀴즈 팝업 열기 시 `flushStoppedPos()` 즉시 정지 전송, 서빙 퀴즈 중 `orderUid` 선점 시 동일 레시피 대체 주문 자동 매칭 및 실패 피드백 문구 정합화.
+  - `FIREBASE_SETUP.md`에 배포된 `pos/$groupId/$uid` 보안 규칙 반영, `studio.js`·`index.html`의 `10문항` 표기를 `24문항`으로 수정, 누락된 `.catch()` / `try-catch` 예외 처리 보강(`ranking.js` `sample-general-10` → `mixed` 분류는 현행 유지).
+- **검증 결과**:
+  - `node --check *.js`: `SYNTAX_OK`.
+  - 신규 동시성·회귀 검증(`verify_v498_fixes_test.mjs`): **`ALL_V498_FIX_TESTS_PASSED (14 suites)`** (B1a~B11 전 항목 통과, `undefined` 쓰기 0건, 규칙 위반 0건).
+  - 기존 회귀 단위 테스트 8종(`FIREBASE_SETUP.md` `pos` 규칙 검증 반영): `patch_a` **8/8**, `patch_b` **7/7**, `qa_v461` **4/4**, `squad_v470` **4/4**, `bugfix_v471` **6/6**, `chef_colors_v473`, `quiz_rules_v480`, `solo_recipe_v490` — **8/8 전원 통과**.
+  - 3탭 Chrome 멀티플레이 검증(`verify_v498_multitab_chrome.mjs`): **`VERIFY_V498_MULTITAB_CHROME_OK`** (`posWritesDelta=11` 실시간 SSE 동기화, 교사 `pos` 구독 0건/업데이트 0건, `connWatchers` 누수 0건, 멀티터치 정상, `1000×600@2x`·`2000×1200` HUD 충돌 0건, `#class-squad-quiz-group` `191×48px`, 2라운드 리셋 정상, 콘솔/페이지/미처리 오류 0건).
+
+---
+
 ## v4.9.0 업데이트 — 1인 모드 초반 시간 완화, 기구별 레시피 안내·도감 모달 & 퓨레 용어 설명 (`main`)
 
 - **1인 모드(`localStore`) 초반 손님 제한시간·주문 간격·보채기 임계치 완화 (`store.js`, `game.js`)**:

@@ -1614,7 +1614,7 @@ btnExitConfirm.addEventListener('click', () => {
     if (meta.roomType === 'squad' && meta.isHost) {
       showNotice('방장이 나가 소규모 모둠방이 종료되었습니다.', 'info');
     }
-    classroom.leaveActiveRoom();
+    classroom.leaveActiveRoom().catch(() => {});
   } else {
     store.dispatch({ type: 'RETURN_TO_TITLE' });
   }
@@ -1634,6 +1634,8 @@ btnRestart.addEventListener('click', async () => {
         if (!res?.ok) {
           showNotice(res?.error || '새 라운드를 시작하지 못했습니다.', 'danger');
         }
+      } catch (err) {
+        showNotice(err?.message || '새 라운드를 시작하지 못했습니다.', 'danger');
       } finally {
         btnRestart.disabled = false;
       }
@@ -1683,7 +1685,7 @@ btnToTitle.addEventListener('click', () => {
     if (meta.roomType === 'squad' && meta.isHost) {
       showNotice('방장이 나가 소규모 모둠방이 종료되었습니다.', 'info');
     }
-    classroom.leaveActiveRoom();
+    classroom.leaveActiveRoom().catch(() => {});
   } else {
     store.dispatch({ type: 'RETURN_TO_TITLE' });
   }

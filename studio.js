@@ -282,14 +282,14 @@ export function createQuizStudio({ onLibraryChange, onClose, showNotice } = {}) 
   });
 
   btnResetSample.addEventListener('click', () => {
-    if (typeof window !== 'undefined' && !window.confirm('기본 샘플 10문항을 원래 내용으로 복원할까요?')) {
+    if (typeof window !== 'undefined' && !window.confirm('요리 상식 기본 24문항을 원래 내용으로 복원할까요?')) {
       return;
     }
     library = resetSampleSet(library);
     selectedQuestionIdx = 0;
     persist(false);
     renderAll();
-    setStatus('기본 샘플 10문항을 복원했습니다.', 'ok');
+    setStatus('요리 상식 기본 24문항을 복원했습니다.', 'ok');
   });
 
   // Question CRUD listeners
