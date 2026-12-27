@@ -280,6 +280,8 @@ export function createRenderer3D(canvas, options = {}) {
     straw: trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.22, 6)),
     bowl: trackGeo(new THREE.CylinderGeometry(0.24, 0.18, 0.16, 12)),
     bowlLiquid: trackGeo(new THREE.CylinderGeometry(0.205, 0.205, 0.04, 12)),
+    soupCream: trackGeo(new THREE.TorusGeometry(0.115, 0.022, 6, 12)),
+    soupBasil: trackGeo(new THREE.BoxGeometry(0.095, 0.018, 0.055)),
     burntBlob: trackGeo(new THREE.DodecahedronGeometry(0.17, 0)),
     knifeBlade: trackGeo(new THREE.BoxGeometry(0.34, 0.03, 0.09)),
     knifeHandle: trackGeo(new THREE.BoxGeometry(0.16, 0.045, 0.06)),
@@ -465,6 +467,12 @@ export function createRenderer3D(canvas, options = {}) {
       bowl.position.y = 0.10;
       const bowlLiq = new THREE.Mesh(geo.bowlLiquid, mat.tomatoSoup);
       bowlLiq.position.y = 0.17;
+      const soupCream = new THREE.Mesh(geo.soupCream, mat.cream);
+      soupCream.rotation.x = Math.PI / 2;
+      soupCream.position.y = 0.194;
+      const soupBasil = new THREE.Mesh(geo.soupBasil, mat.lettuce);
+      soupBasil.position.set(0.03, 0.206, -0.02);
+      soupBasil.rotation.y = 0.55;
       const cup = new THREE.Mesh(geo.cup, mat.glass);
       cup.position.y = 0.15;
       const cupLiq = new THREE.Mesh(geo.cupLiquid, mat.berryPuree);
@@ -475,9 +483,9 @@ export function createRenderer3D(canvas, options = {}) {
       const burnt = new THREE.Mesh(geo.burntBlob, mat.burnt);
       burnt.position.y = 0.12;
 
-      slot.add(sphere, block, disc, leaf, berry, bunTop, bowl, bowlLiq, cup, cupLiq, straw, burnt);
+      slot.add(sphere, block, disc, leaf, berry, bunTop, bowl, bowlLiq, soupCream, soupBasil, cup, cupLiq, straw, burnt);
       group.add(slot);
-      ingSlots.push({ slot, sphere, block, disc, leaf, berry, bunTop, bowl, bowlLiq, cup, cupLiq, straw, burnt });
+      ingSlots.push({ slot, sphere, block, disc, leaf, berry, bunTop, bowl, bowlLiq, soupCream, soupBasil, cup, cupLiq, straw, burnt });
     }
 
     function hideIngSlot(s) {
@@ -489,6 +497,8 @@ export function createRenderer3D(canvas, options = {}) {
       s.bunTop.visible = false;
       s.bowl.visible = false;
       s.bowlLiq.visible = false;
+      s.soupCream.visible = false;
+      s.soupBasil.visible = false;
       s.cup.visible = false;
       s.cupLiq.visible = false;
       s.straw.visible = false;
@@ -512,9 +522,20 @@ export function createRenderer3D(canvas, options = {}) {
           s.disc.material = mat.tomato;
           s.disc.scale.set(0.85, 0.65, 0.85);
           s.disc.visible = true;
-        } else {
+        } else if (ingState === 'soup') {
+          s.bowl.scale.set(1.04, 1.0, 1.04);
+          s.bowlLiq.scale.set(1.04, 1.0, 1.04);
           s.bowl.visible = true;
-          s.bowlLiq.material = ingState === 'soup' ? mat.tomatoSoup : mat.tomato;
+          s.bowlLiq.material = mat.tomatoSoup;
+          s.bowlLiq.visible = true;
+          s.soupCream.visible = true;
+          s.soupBasil.visible = true;
+        } else {
+          // tomato puree (needs stove to become soup)
+          s.bowl.scale.set(0.86, 0.85, 0.86);
+          s.bowlLiq.scale.set(0.86, 1.0, 0.86);
+          s.bowl.visible = true;
+          s.bowlLiq.material = mat.tomato;
           s.bowlLiq.visible = true;
         }
       } else if (id === 'lettuce') {
@@ -552,7 +573,27 @@ export function createRenderer3D(canvas, options = {}) {
       }
     }
 
+    function itemSignature(item) {
+      if (!item) return '';
+      if (item.kind === 'extinguisher') return 'ext';
+      if (item.kind === 'plate') {
+        let cs = '';
+        if (Array.isArray(item.contents)) {
+          for (let i = 0; i < item.contents.length; i += 1) {
+            const c = item.contents[i];
+            cs += `${i ? ',' : ''}${c?.id || ''}:${c?.state || ''}`;
+          }
+        }
+        return `p:${item.dirty ? 1 : 0}:${cs}`;
+      }
+      return `i:${item.id || ''}:${item.state || ''}`;
+    }
+
+    let lastItemSig = '';
     function setItem(item) {
+      const sig = itemSignature(item);
+      if (sig === lastItemSig) return;
+      lastItemSig = sig;
       if (!item) {
         group.visible = false;
         return;
@@ -1073,6 +1114,37 @@ export function createRenderer3D(canvas, options = {}) {
     return { root, body, torso, moodEl, baseX: pos.x, baseZ: pos.z };
   });
 
+  function setElHidden(el, hidden) {
+    if (!el) return;
+    if (el._hidden === hidden) return;
+    el._hidden = hidden;
+    el.classList.toggle('hidden', hidden);
+  }
+  function setElText(el, text) {
+    if (!el) return;
+    const str = text == null ? '' : String(text);
+    if (el._text === str) return;
+    el._text = str;
+    el.textContent = str;
+  }
+  function setElBg(el, bg) {
+    if (!el || el._bg === bg) return;
+    el._bg = bg;
+    el.style.background = bg;
+  }
+  function setElBorder(el, borderColor) {
+    if (!el || el._border === borderColor) return;
+    el._border = borderColor;
+    el.style.borderColor = borderColor;
+  }
+  function setElClass(el, cls, active) {
+    if (!el) return;
+    const key = `_c_${cls}`;
+    if (el[key] === active) return;
+    el[key] = active;
+    el.classList.toggle(cls, active);
+  }
+
   function spawnPopup(wx, wy, wz, text, color = '#2E211B', comic = false) {
     if (popupPool.length === 0 || !text) return;
     const pop = popupPool[popupCursor];
@@ -1084,10 +1156,13 @@ export function createRenderer3D(canvas, options = {}) {
     pop.z = wz;
     pop.life = pop.comic ? 1.25 : 1.05;
     pop.maxLife = pop.life;
-    pop.el.textContent = text;
-    pop.el.style.color = color;
-    pop.el.classList.toggle('comic-bonk', pop.comic);
-    pop.el.classList.remove('hidden');
+    setElText(pop.el, text);
+    if (pop.el._color !== color) {
+      pop.el._color = color;
+      pop.el.style.color = color;
+    }
+    setElClass(pop.el, 'comic-bonk', pop.comic);
+    setElHidden(pop.el, false);
   }
 
   const _projVec = new THREE.Vector3();
@@ -1097,14 +1172,22 @@ export function createRenderer3D(canvas, options = {}) {
   function projectToScreen(wx, wy, wz, targetEl, extraOpacity = 1) {
     _projVec.set(wx, wy, wz).project(camera);
     if (_projVec.z < -1 || _projVec.z > 1) {
-      targetEl.classList.add('hidden');
+      setElHidden(targetEl, true);
       return;
     }
-    const sx = (_projVec.x * 0.5 + 0.5) * viewW;
-    const sy = (-_projVec.y * 0.5 + 0.5) * viewH;
-    targetEl.classList.remove('hidden');
-    targetEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
-    targetEl.style.opacity = String(extraOpacity);
+    const sx = ((_projVec.x * 0.5 + 0.5) * viewW).toFixed(1);
+    const sy = ((-_projVec.y * 0.5 + 0.5) * viewH).toFixed(1);
+    setElHidden(targetEl, false);
+    const tf = `translate3d(${sx}px, ${sy}px, 0) translate(-50%, -50%)`;
+    if (targetEl._tf !== tf) {
+      targetEl._tf = tf;
+      targetEl.style.transform = tf;
+    }
+    const op = extraOpacity >= 0.99 ? '1' : extraOpacity.toFixed(2);
+    if (targetEl._op !== op) {
+      targetEl._op = op;
+      targetEl.style.opacity = op;
+    }
   }
 
   // === 9. Effect Events ===
@@ -1128,7 +1211,7 @@ export function createRenderer3D(canvas, options = {}) {
     for (const pop of popupPool) {
       pop.active = false;
       pop.life = 0;
-      pop.el.classList.add('hidden');
+      setElHidden(pop.el, true);
     }
     for (const entry of floorSlotPool) {
       entry.slot.setItem(null);
@@ -1414,8 +1497,8 @@ export function createRenderer3D(canvas, options = {}) {
           }
           if (badgeIdx < badgePool.length) {
             const b = badgePool[badgeIdx++];
-            b.textContent = '🔥';
-            b.style.background = '#FF4D1F';
+            setElText(b, '🔥');
+            setElBg(b, '#FF4D1F');
             projectToScreen(rig.x, 1.95, rig.z, b, 1);
           }
         } else {
@@ -1429,8 +1512,8 @@ export function createRenderer3D(canvas, options = {}) {
             rig.bar.update(st.burnProgress, urgent && Math.sin(animTime * 18) > 0 ? mat.barRed : mat.barGold);
             if (urgent && badgeIdx < badgePool.length) {
               const b = badgePool[badgeIdx++];
-              b.textContent = '!';
-              b.style.background = '#C83E37';
+              setElText(b, '!');
+              setElBg(b, '#C83E37');
               projectToScreen(rig.x, 1.85, rig.z, b, 1);
             }
           } else {
@@ -1488,8 +1571,8 @@ export function createRenderer3D(canvas, options = {}) {
         }
         if (count > 0 && badgeIdx < badgePool.length) {
           const b = badgePool[badgeIdx++];
-          b.textContent = String(count);
-          b.style.background = rig.type === 'plates' ? '#3B9A62' : rig.type === 'sink' ? '#2A87C4' : '#C83E37';
+          setElText(b, count);
+          setElBg(b, rig.type === 'plates' ? '#3B9A62' : rig.type === 'sink' ? '#2A87C4' : '#C83E37');
           projectToScreen(rig.x + 0.28, 1.32, rig.z - 0.25, b, 1);
         }
         if (rig.type === 'sink') {
@@ -1500,15 +1583,15 @@ export function createRenderer3D(canvas, options = {}) {
 
     // Hide unused projected badges
     for (let i = badgeIdx; i < badgePool.length; i += 1) {
-      badgePool[i].classList.add('hidden');
+      setElHidden(badgePool[i], true);
     }
 
     // Toggle pre-allocated station labels (zero per-frame matrix projection)
     const showLabels = state.settings?.showLabels !== false && state.phase === 'playing';
     for (const lbl of stationLabels) {
-      lbl.el.classList.toggle('hidden', !showLabels);
+      setElHidden(lbl.el, !showLabels);
       if (showLabels) {
-        lbl.el.classList.toggle('targeted', lbl.key === targetKey);
+        setElClass(lbl.el, 'targeted', lbl.key === targetKey);
       }
     }
 
@@ -1519,7 +1602,7 @@ export function createRenderer3D(canvas, options = {}) {
       const ord = orders[i];
       if (!ord) {
         cr.root.visible = false;
-        if (cr.moodEl) cr.moodEl.classList.add('hidden');
+        if (cr.moodEl) setElHidden(cr.moodEl, true);
         continue;
       }
       const stage = ord.impatienceStage || 0;
@@ -1532,9 +1615,9 @@ export function createRenderer3D(canvas, options = {}) {
       cr.root.position.set(cr.baseX, 0, cr.baseZ + shakeZ);
       cr.body.position.y = hop;
       if (cr.moodEl) {
-        cr.moodEl.textContent = stage === 2 ? '😡💢' : stage === 1 ? '😟💦' : '😊';
-        cr.moodEl.classList.toggle('mood-warn', stage === 1);
-        cr.moodEl.classList.toggle('mood-angry', stage === 2);
+        setElText(cr.moodEl, stage === 2 ? '😡💢' : stage === 1 ? '😟💦' : '😊');
+        setElClass(cr.moodEl, 'mood-warn', stage === 1);
+        setElClass(cr.moodEl, 'mood-angry', stage === 2);
         projectToScreen(cr.baseX, 1.38 + hop, cr.baseZ + shakeZ, cr.moodEl, 1);
       }
     }
@@ -1598,18 +1681,18 @@ export function createRenderer3D(canvas, options = {}) {
 
       if (showNames && pl.name && nameIdx < namePool.length) {
         const tag = namePool[nameIdx++];
-        tag.textContent = isLocal ? `★ ${pl.name}` : pl.name;
-        tag.style.borderColor = pl.color || '#D95B38';
-        tag.classList.toggle('is-local', isLocal);
+        setElText(tag, isLocal ? `★ ${pl.name}` : pl.name);
+        setElBorder(tag, pl.color || '#D95B38');
+        setElClass(tag, 'is-local', isLocal);
         projectToScreen(pl.x, 1.42 + bob, pl.y, tag, 1);
       }
     }
 
     for (let i = nameIdx; i < namePool.length; i += 1) {
-      namePool[i].classList.add('hidden');
+      setElHidden(namePool[i], true);
     }
     for (let i = stunIdx; i < stunPool.length; i += 1) {
-      stunPool[i].classList.add('hidden');
+      setElHidden(stunPool[i], true);
     }
 
     // Update pooled floor items (zero runtime mesh creation)
@@ -1696,7 +1779,7 @@ export function createRenderer3D(canvas, options = {}) {
       pop.life -= dt;
       if (pop.life <= 0) {
         pop.active = false;
-        pop.el.classList.add('hidden');
+        setElHidden(pop.el, true);
         continue;
       }
       pop.y += dt * (pop.comic ? 0.55 : 0.9);

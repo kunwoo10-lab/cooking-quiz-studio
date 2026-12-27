@@ -795,6 +795,10 @@ function initRenderer(desiredMode, qualityPref) {
 
 function syncSettingsModal(state) {
   settingsModal.classList.toggle('hidden', !settingsOpen);
+  if (!settingsOpen) {
+    if (state.phase === 'title') updateActiveSetLabels();
+    return;
+  }
   const s = state.settings;
 
   for (const btn of renderModeBtns) {

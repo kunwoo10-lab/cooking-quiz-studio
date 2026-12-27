@@ -1,5 +1,28 @@
 # DEVLOG — 분노의 키친 (cooking-quiz-studio)
 
+## v4.9.9 업데이트 — 멀티플레이 끊김 제거, 60fps 홀드/화덕 보간 & 조리·접시 담기 안내 개선 (`main`)
+
+- **멀티플레이 끊김 제거 및 리더 승계(B4) 회귀 방지 (`store.js`, `game.js`)**:
+  - `buildNonPositionGroupSig()`에서 `lastTickAt`을 제외하고 평시 유휴 리더 하트비트(`IDLE_HEARTBEAT_MS`)를 **1.5초**로 완화(화덕·반납 접시·주문 이벤트 존재 시 0.45초 유지)해, 팀원 측의 주기적 `notify()`와 불필요한 리렌더를 제거.
+  - B4 리더 자동 승계 보존: `attachStudentSubscriptions()`에서 `worldSig === lastWorldSig` 조기 반환 **직전**에 최신 `grp.lastTickAt`을 직접 비교해 상위 리더 복귀 시 즉시 `actingLeaderUntil = 0`으로 양보하고, `pendingRoundSpawnSnap` 중에는 조기 반환을 건너뛰도록 보호. Wi-Fi 지터 오탐 방지를 위해 승계 대기 시간을 **`3600 + myIdx * 1400`ms**(1순위 대기자 5.0초 / fallback 5.0초)로 상향.
+  - `CACHED_BASE_LAYOUT = parseLayout(LAYOUT)` 캐시 및 `deepClone`을 제거한 경량 `normalizeGroupForTx()` 적용(`lastEvent.item` 보존 및 `undefined` 키 미생성), `syncSettingsModal()`이 닫혀 있을 때 조기 반환하도록 최적화(`title` 화면 라벨 갱신 유지).
+- **원격 이동 보간·60fps 홀드 애니메이션/화덕 진행바 & `render3d.js` DOM 캐시 (`store.js`, `render3d.js`)**:
+  - 송신 측 `pos` 속도를 `sendDt` 구간 평균으로 평활화하고, 수신 측 데드레커닝(`effAge`)과 감쇠 계수(`1 - Math.exp(-10.5 * dt)`)를 완화해 순간 튐(러버밴딩) 제거.
+  - 도마·믹서·싱크대·소화 길게 누르기 시 `workingStationKey`·`workPulse = 1.0`·스스로 제한된 로컬 진행바(`< 0.96`)·스로틀 로컬 효과음/이펙트(`localHoldFxAccum >= 0.24`, 라운드 전환/`gameover`/`leaveRoom` 시 초기화)를 60fps로 보간하고, 화덕 `cookProgress`/`burnProgress`도 로컬 60fps 보간(`< 0.98`, 상태 전환은 리더 `st.lastWorkedAt` 기반 원자 트랜잭션 유지).
+  - `render3d.js`에 `itemSignature`/`lastItemSig` 캐시와 오버레이 DOM 쓰기 캐시 헬퍼(`setElHidden`, `setElText`, `setElBg`, `setElBorder`, `setElClass`)를 추가해 매 프레임 중복 스타일·텍스트 변경을 제거.
+- **조리·접시 담기 안내 개선 & 3D 토마토 수프 시각 구분 (`kitchen.js`, `store.js`, `render3d.js`)**:
+  - `canAddToPlate()`에서 `tomato:puree`(`화덕에 끓여 수프로 만든 뒤`), `meat:chopped`(`화덕에 구운 뒤`), 생재료별 맞춤 안내 문구를 반환하도록 개선.
+  - `cloudStore` `applyGroupInteraction()`의 거절 케이스(`counter`, `chopping`, `mixer`, `stove`, `plates`, `return`, `sink`) 전반과 `localStore` `plates` 케이스에 안내 토스트(`outcome.toast`)를 보완하고, `mixer` 투입 시 퓨레 안내 힌트를 표시(`handleInteractPressCloud` 트랜잭션 구조는 현행 유지).
+  - 3D에서 `tomato:soup`와 `tomato:puree`를 한눈에 구분하도록 공유 지오메트리 풀링 기반 `soupCream`(토러스) + `soupBasil`(박스) 장식과 큰 그릇 스케일(`1.04` vs `0.86`)을 추가(동적 `PointLight`·프레임당 객체 할당 0건).
+- **검증 결과**:
+  - `node --check *.js`: `SYNTAX_OK`.
+  - 신규 검증(`verify_v499_smooth_cooking_test.mjs`): **`ALL_V499_SMOOTH_COOKING_TESTS_PASSED (8 suites)`** (`canAddToPlate` 문구, 전 스테이션 거절 토스트·무변경, 6종 레시피 `cloudStore` 완주, 유휴 `lastTickAt` 팀원 `notify()` 0건, 4.0초 무승계/5.5초 승계·즉시 양보, 홀드 애니메이션·`<0.96`·화덕 `<=0.98`, 원격 `pos` 보간, 정적 감사).
+  - `verify_v498_fixes_test.mjs` (B1a 1.5초·B4a 5.0초 기준 반영 및 B8 `payload: { active }`·`plateTxTried` 검증 강화): **`ALL_V498_FIX_TESTS_PASSED (14 suites)`**.
+  - 기존 회귀 단위 테스트 8종: `patch_a` **8/8**, `patch_b` **7/7**, `qa_v461` **4/4**, `squad_v470` **4/4**, `bugfix_v471` **6/6**, `chef_colors_v473`, `quiz_rules_v480`, `solo_recipe_v490` — **8/8 전원 통과**.
+  - 3탭 Chrome 멀티플레이 검증(`verify_v499_multitab_chrome.mjs`): **`VERIFY_V499_MULTITAB_CHROME_OK`** (토마토 퓨레→접시 `#toast-banner` 표시, 유휴 `lastTickAt` 갱신 시 T2 `notify()` 0건, 3D 모드 전환·`tomato:soup` 렌더링 정상, `posWritesDelta=11`, 교사 `pos` 구독 0건/누수 0건, 멀티터치 정상, `1000×600@2x`·`2000×1200` HUD 충돌 0건, 2라운드 리셋 정상, 콘솔/페이지/미처리/`undefined` 오류 0건).
+
+---
+
 ## v4.9.8 업데이트 — 멀티플레이 동시성·리더 승계·동기화 안정화 종합 패치 (B1~B11) (`main`)
 
 - **리더 유지보수 경합 해소 & Spark 경량화 유지 (B1, `store.js`)**:

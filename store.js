@@ -1601,6 +1601,8 @@ export function createLocalStore(options = {}) {
           station.plateCount -= 1;
           player.heldItem = makePlate(false, [{ id: held.id, state: held.state }]);
           emit({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '접시 담기!', color: '#3B9A62' });
+        } else if (held && station.plateCount > 0 && held.kind === 'ingredient') {
+          showToast(canAddToPlate(makePlate(false, []), held).reason, 'warn', 2.2);
         } else if (station.plateCount === 0) {
           showToast('깨끗한 접시가 없어요! 반납대→싱크대에서 설거지하세요.', 'warn', 2.2);
         }
@@ -2713,12 +2715,14 @@ function buildInitialGroupState(groupId, groupName, existingPlayers = null, sett
   };
 }
 
+const CACHED_BASE_LAYOUT = parseLayout(LAYOUT);
+
 function normalizeGroupForTx(rawGroup) {
-  const parsed = parseLayout(LAYOUT);
-  const g = rawGroup ? deepClone(rawGroup) : {};
+  const g = rawGroup && typeof rawGroup === 'object' ? rawGroup : {};
   const stations = {};
-  for (const [k, base] of Object.entries(parsed.stations)) {
-    stations[k] = normalizeStationData(base, g.stations?.[k]);
+  const rawStations = g.stations && typeof g.stations === 'object' ? g.stations : null;
+  for (const [k, base] of Object.entries(CACHED_BASE_LAYOUT.stations)) {
+    stations[k] = normalizeStationData(base, rawStations?.[k]);
   }
   const players = {};
   if (g.players && typeof g.players === 'object') {
@@ -2737,20 +2741,35 @@ function normalizeGroupForTx(rawGroup) {
       };
     }
   }
-  const orders = normalizeList(g.orders).map((o) => ({
-    ...o,
-    ingredients: normalizeList(o?.ingredients),
-  }));
+  const orders = normalizeList(g.orders).map((o) => {
+    const copy = {
+      ...o,
+      ingredients: normalizeList(o?.ingredients).map((ing) => ({ ...ing })),
+    };
+    if (o?.customer && typeof o.customer === 'object') {
+      copy.customer = { ...o.customer };
+    }
+    return copy;
+  });
   const floorItems = normalizeList(g.floorItems)
     .map((fi) => ({
       id: fi.id || `fi-${Math.random().toString(36).slice(2, 6)}`,
-      x: Number(fi.x) || parsed.spawn.x,
-      y: Number(fi.y) || parsed.spawn.y,
+      x: Number(fi.x) || CACHED_BASE_LAYOUT.spawn.x,
+      y: Number(fi.y) || CACHED_BASE_LAYOUT.spawn.y,
       item: normalizePlateContents(fi.item),
       createdAt: Number(fi.createdAt) || 0,
     }))
     .filter((fi) => Boolean(fi.item))
     .slice(-MAX_FLOOR_ITEMS);
+  let lastEvent = null;
+  if (g.lastEvent && typeof g.lastEvent === 'object') {
+    lastEvent = { ...g.lastEvent };
+    if (g.lastEvent.item !== undefined) {
+      const normItem = normalizePlateContents(g.lastEvent.item);
+      if (normItem) lastEvent.item = normItem;
+      else delete lastEvent.item;
+    }
+  }
   return {
     id: g.id || 'g1',
     name: g.name || '1모둠',
@@ -2766,12 +2785,12 @@ function normalizeGroupForTx(rawGroup) {
     nextOrderUid: Number(g.nextOrderUid) || 1,
     autoOrderAt: Number(g.autoOrderAt) || 0,
     orders,
-    pendingDirtyPlates: normalizeList(g.pendingDirtyPlates),
+    pendingDirtyPlates: normalizeList(g.pendingDirtyPlates).map((p) => ({ ...p })),
     floorItems,
     stations,
     players,
     lastTickAt: Number(g.lastTickAt) || 0,
-    lastEvent: g.lastEvent || null,
+    lastEvent,
   };
 }
 
@@ -3092,6 +3111,7 @@ export function createCloudStore(options = {}) {
 
   let posSyncAccum = 0;
   let holdSyncAccum = 0;
+  let localHoldFxAccum = 0;
   let leaderTickAccum = 0;
   let leaderTickInFlight = false;
   let holdWorkInFlight = false;
@@ -3574,7 +3594,6 @@ export function createCloudStore(options = {}) {
       rawGroup.washedCount || 0,
       rawGroup.timeQuizUsed || 0,
       rawGroup.groupTimeOffsetSec || 0,
-      rawGroup.lastTickAt || 0,
       rawGroup.lastEvent?.id || '',
       rawGroup.orders || null,
       rawGroup.pendingDirtyPlates || null,
@@ -3643,6 +3662,7 @@ export function createCloudStore(options = {}) {
         interactInFlight = false;
         actingLeaderUntil = 0;
         lastLeaderTickWrittenAt = 0;
+        localHoldFxAccum = 0;
         remotePosCache = {};
         lastSentPos = null;
         lastPosSentAt = 0;
@@ -3721,6 +3741,7 @@ export function createCloudStore(options = {}) {
         pendingRoundSpawnSnap = false;
         actingLeaderUntil = 0;
         lastLeaderTickWrittenAt = 0;
+        localHoldFxAccum = 0;
         state.isRushTime = false;
         state.isFever = false;
         state.rushBannerTimer = 0;
@@ -3755,6 +3776,7 @@ export function createCloudStore(options = {}) {
       pendingRoundSpawnSnap = false;
       actingLeaderUntil = 0;
       lastLeaderTickWrittenAt = 0;
+      localHoldFxAccum = 0;
       remotePosCache = {};
       activeRoundStartAt = 0;
       lastSyncedBonkCount = 0;
@@ -3781,6 +3803,7 @@ export function createCloudStore(options = {}) {
       pendingRoundSpawnSnap = false;
       actingLeaderUntil = 0;
       lastLeaderTickWrittenAt = 0;
+      localHoldFxAccum = 0;
       remotePosCache = {};
       state.isRushTime = false;
       state.isFever = false;
@@ -3982,24 +4005,40 @@ export function createCloudStore(options = {}) {
           outcome.changed = true;
           outcome.stat.interactions = 1;
         } else if (held && station.item) {
-          if (held.kind === 'plate' && station.item.kind === 'ingredient' && canAddToPlate(held, station.item).ok) {
-            held.contents.push({ id: station.item.id, state: station.item.state });
-            station.item = null;
-            setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
-            outcome.changed = true;
-            outcome.stat.interactions = 1;
-          } else if (station.item.kind === 'plate' && held.kind === 'ingredient' && canAddToPlate(station.item, held).ok) {
-            station.item.contents.push({ id: held.id, state: held.state });
-            player.heldItem = null;
-            setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
-            outcome.changed = true;
-            outcome.stat.interactions = 1;
-          } else if (held.kind === 'plate' && station.item.kind === 'plate' && canMergePlates(held, station.item)) {
-            held.contents.push(...station.item.contents);
-            station.item.contents = [];
-            setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '합치기!', color: '#3B9A62' });
-            outcome.changed = true;
-            outcome.stat.interactions = 1;
+          if (held.kind === 'plate' && station.item.kind === 'ingredient') {
+            const check = canAddToPlate(held, station.item);
+            if (check.ok) {
+              held.contents.push({ id: station.item.id, state: station.item.state });
+              station.item = null;
+              setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+              outcome.changed = true;
+              outcome.stat.interactions = 1;
+            } else {
+              outcome.toast = { text: check.reason, tone: 'warn' };
+            }
+          } else if (station.item.kind === 'plate' && held.kind === 'ingredient') {
+            const check = canAddToPlate(station.item, held);
+            if (check.ok) {
+              station.item.contents.push({ id: held.id, state: held.state });
+              player.heldItem = null;
+              setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+              outcome.changed = true;
+              outcome.stat.interactions = 1;
+            } else {
+              outcome.toast = { text: check.reason, tone: 'warn' };
+            }
+          } else if (held.kind === 'plate' && station.item.kind === 'plate') {
+            if (canMergePlates(held, station.item)) {
+              held.contents.push(...station.item.contents);
+              station.item.contents = [];
+              setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5, text: '합치기!', color: '#3B9A62' });
+              outcome.changed = true;
+              outcome.stat.interactions = 1;
+            } else {
+              outcome.toast = { text: '이 두 접시는 같은 메뉴로 합칠 수 없어요!', tone: 'warn' };
+            }
+          } else {
+            outcome.toast = { text: '조리대에 이미 다른 물건이 있어요.', tone: 'info' };
           }
         }
         break;
@@ -4021,20 +4060,33 @@ export function createCloudStore(options = {}) {
             outcome.changed = true;
             outcome.stat.interactions = 1;
           }
-        } else if (held && !station.item && held.kind === 'ingredient' && getChopResult(held)) {
-          station.item = held;
-          station.progress = 0;
-          player.heldItem = null;
-          setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5 });
-          outcome.changed = true;
-          outcome.stat.interactions = 1;
-        } else if (held && station.item && held.kind === 'plate' && station.item.kind === 'ingredient' && canAddToPlate(held, station.item).ok) {
-          held.contents.push({ id: station.item.id, state: station.item.state });
-          station.item = null;
-          station.progress = 0;
-          setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
-          outcome.changed = true;
-          outcome.stat.interactions = 1;
+        } else if (held && !station.item) {
+          if (held.kind === 'ingredient' && getChopResult(held)) {
+            station.item = held;
+            station.progress = 0;
+            player.heldItem = null;
+            setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5 });
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+          } else {
+            outcome.toast = { text: '생 토마토·양상추·소고기만 도마에서 손질할 수 있어요.', tone: 'warn' };
+          }
+        } else if (held && station.item) {
+          if (held.kind === 'plate' && station.item.kind === 'ingredient') {
+            const check = canAddToPlate(held, station.item);
+            if (check.ok) {
+              held.contents.push({ id: station.item.id, state: station.item.state });
+              station.item = null;
+              station.progress = 0;
+              setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+              outcome.changed = true;
+              outcome.stat.interactions = 1;
+            } else {
+              outcome.toast = { text: check.reason, tone: 'warn' };
+            }
+          } else {
+            outcome.toast = { text: '먼저 도마 위 재료를 치워주세요.', tone: 'info' };
+          }
         }
         break;
       }
@@ -4054,20 +4106,34 @@ export function createCloudStore(options = {}) {
             outcome.changed = true;
             outcome.stat.interactions = 1;
           }
-        } else if (held && !station.item && held.kind === 'ingredient' && getMixResult(held)) {
-          station.item = held;
-          station.progress = 0;
-          player.heldItem = null;
-          setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5 });
-          outcome.changed = true;
-          outcome.stat.interactions = 1;
-        } else if (held && station.item && held.kind === 'plate' && station.item.kind === 'ingredient' && canAddToPlate(held, station.item).ok) {
-          held.contents.push({ id: station.item.id, state: station.item.state });
-          station.item = null;
-          station.progress = 0;
-          setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
-          outcome.changed = true;
-          outcome.stat.interactions = 1;
+        } else if (held && !station.item) {
+          if (held.kind === 'ingredient' && getMixResult(held)) {
+            station.item = held;
+            station.progress = 0;
+            player.heldItem = null;
+            setEvent({ type: 'drop', x: station.col + 0.5, y: station.row + 0.5 });
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+            outcome.toast = { text: '🌀 사용하기를 눌러 갈면 걸쭉한 퓨레(간 재료)가 돼요!', tone: 'info' };
+          } else {
+            outcome.toast = { text: '💡 퓨레(간 재료)는 🍓딸기나 🍅토마토만 🌀믹서에 넣을 수 있어요!', tone: 'warn' };
+          }
+        } else if (held && station.item) {
+          if (held.kind === 'plate' && station.item.kind === 'ingredient') {
+            const check = canAddToPlate(held, station.item);
+            if (check.ok) {
+              held.contents.push({ id: station.item.id, state: station.item.state });
+              station.item = null;
+              station.progress = 0;
+              setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+              outcome.changed = true;
+              outcome.stat.interactions = 1;
+            } else {
+              outcome.toast = { text: check.reason, tone: 'warn' };
+            }
+          } else {
+            outcome.toast = { text: '믹서가 비어 있지 않아요.', tone: 'info' };
+          }
         }
         break;
       }
@@ -4096,33 +4162,49 @@ export function createCloudStore(options = {}) {
           station.extinguishProgress = 0;
           station.cookTime = 0;
           station.burnTime = 0;
+          station.lastWorkedAt = 0;
           setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5 });
           outcome.changed = true;
           outcome.stat.interactions = 1;
-        } else if (held && !station.item && getCookResult(held)) {
-          station.item = held;
-          station.cookProgress = 0;
-          station.burnProgress = 0;
-          station.burntTimer = 0;
-          station.extinguishProgress = 0;
-          station.cookTime = activeSettings.cookTime;
-          station.burnTime = activeSettings.burnGrace;
-          player.heldItem = null;
-          setEvent({ type: 'cook_start', x: station.col + 0.5, y: station.row + 0.5 });
-          outcome.changed = true;
-          outcome.stat.interactions = 1;
-        } else if (held && station.item && held.kind === 'plate' && station.item.kind === 'ingredient' && canAddToPlate(held, station.item).ok) {
-          held.contents.push({ id: station.item.id, state: station.item.state });
-          station.item = null;
-          station.cookProgress = 0;
-          station.burnProgress = 0;
-          station.burntTimer = 0;
-          station.extinguishProgress = 0;
-          station.cookTime = 0;
-          station.burnTime = 0;
-          setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
-          outcome.changed = true;
-          outcome.stat.interactions = 1;
+        } else if (held && !station.item) {
+          if (getCookResult(held)) {
+            station.item = held;
+            station.cookProgress = 0;
+            station.burnProgress = 0;
+            station.burntTimer = 0;
+            station.extinguishProgress = 0;
+            station.cookTime = activeSettings.cookTime;
+            station.burnTime = activeSettings.burnGrace;
+            station.lastWorkedAt = now;
+            player.heldItem = null;
+            setEvent({ type: 'cook_start', x: station.col + 0.5, y: station.row + 0.5 });
+            outcome.changed = true;
+            outcome.stat.interactions = 1;
+          } else {
+            outcome.toast = { text: '다진 패티나 토마토 퓨레(간 토마토)만 화덕에 올릴 수 있어요!', tone: 'warn' };
+          }
+        } else if (held && station.item) {
+          if (held.kind === 'plate' && station.item.kind === 'ingredient') {
+            const check = canAddToPlate(held, station.item);
+            if (check.ok) {
+              held.contents.push({ id: station.item.id, state: station.item.state });
+              station.item = null;
+              station.cookProgress = 0;
+              station.burnProgress = 0;
+              station.burntTimer = 0;
+              station.extinguishProgress = 0;
+              station.cookTime = 0;
+              station.burnTime = 0;
+              station.lastWorkedAt = 0;
+              setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '담기 완료', color: '#3B9A62' });
+              outcome.changed = true;
+              outcome.stat.interactions = 1;
+            } else {
+              outcome.toast = { text: check.reason, tone: 'warn' };
+            }
+          } else {
+            outcome.toast = { text: '먼저 화덕 위 음식을 꺼내주세요.', tone: 'info' };
+          }
         }
         break;
       }
@@ -4180,6 +4262,10 @@ export function createCloudStore(options = {}) {
           setEvent({ type: 'plate', x: station.col + 0.5, y: station.row + 0.5, text: '접시 담기!', color: '#3B9A62' });
           outcome.changed = true;
           outcome.stat.interactions = 1;
+        } else if (held && station.plateCount > 0 && held.kind === 'ingredient') {
+          outcome.toast = { text: canAddToPlate(makePlate(false, []), held).reason, tone: 'warn' };
+        } else if (station.plateCount === 0) {
+          outcome.toast = { text: '깨끗한 접시가 없어요! 반납대→싱크대에서 설거지하세요.', tone: 'warn' };
         }
         break;
       }
@@ -4191,6 +4277,10 @@ export function createCloudStore(options = {}) {
           setEvent({ type: 'pickup', x: station.col + 0.5, y: station.row + 0.5 });
           outcome.changed = true;
           outcome.stat.interactions = 1;
+        } else if (held) {
+          outcome.toast = { text: '더러운 접시를 들려면 손을 비워주세요.', tone: 'info' };
+        } else {
+          outcome.toast = { text: '반납된 더러운 접시가 없어요.', tone: 'info' };
         }
         break;
       }
@@ -4207,6 +4297,10 @@ export function createCloudStore(options = {}) {
             outcome.changed = true;
             outcome.stat.interactions = 1;
           }
+        } else if (held && !(held.kind === 'plate' && held.dirty)) {
+          outcome.toast = { text: '싱크대에는 더러운 접시만 넣을 수 있어요.', tone: 'warn' };
+        } else {
+          outcome.toast = { text: '씻을 접시가 없어요.', tone: 'info' };
         }
         break;
       }
@@ -4559,17 +4653,18 @@ export function createCloudStore(options = {}) {
     const myIdx = onlineIds.indexOf(localUid);
     const rawLastTickAt = Number(raw.lastTickAt) || 0;
 
+    const IDLE_HEARTBEAT_MS = 1500;
     if (myIdx === 0) {
       actingLeaderUntil = 0;
     } else if (myIdx > 0) {
       if (now >= actingLeaderUntil) {
-        const takeoverMs = 2200 + myIdx * 1200;
+        const takeoverMs = 3600 + myIdx * 1400;
         if (!(rawLastTickAt > 0 && (now - rawLastTickAt) >= takeoverMs)) return;
       }
       actingLeaderUntil = now + 10000;
     } else {
       if (!playersObj[localUid] || !connected) return;
-      if (now >= actingLeaderUntil && !(rawLastTickAt > 0 && (now - rawLastTickAt) >= 3400)) return;
+      if (now >= actingLeaderUntil && !(rawLastTickAt > 0 && (now - rawLastTickAt) >= 5000)) return;
       actingLeaderUntil = now + 10000;
     }
 
@@ -4617,6 +4712,11 @@ export function createCloudStore(options = {}) {
       }
     }
 
+    // Relax idle heartbeat to 1.5s when no stoves/returns/order events need attention
+    if (activeStoveKeys.length === 0 && !hasMaturedDirty && !needsOrderTx) {
+      if (rawLastTickAt > 0 && (now - rawLastTickAt) < IDLE_HEARTBEAT_MS) return;
+    }
+
     leaderTickInFlight = true;
     try {
       let burntDelta = 0;
@@ -4635,10 +4735,14 @@ export function createCloudStore(options = {}) {
             if (!rawSt) return undefined;
             const st = normalizeStationData(baseSt, rawSt);
             if (st.type !== 'stove' || !st.item || st.onFire) return undefined;
+            const stoveDt = st.lastWorkedAt > 0 && now > st.lastWorkedAt
+              ? clamp((now - st.lastWorkedAt) / 1000, 0.05, 1.2)
+              : dt;
             const rule = getCookResult(st.item);
             if (rule) {
               const dur = st.cookTime || state.settings.cookTime || rule.cookTime;
-              st.cookProgress = clamp(st.cookProgress + dt / dur, 0, 1);
+              st.cookProgress = clamp(st.cookProgress + stoveDt / dur, 0, 1);
+              st.lastWorkedAt = now;
               if (st.cookProgress >= 1) {
                 st.item = makeIngredient(st.item.id, rule.nextState);
                 st.cookProgress = 0;
@@ -4652,7 +4756,8 @@ export function createCloudStore(options = {}) {
             }
             if (isCookedOnStove(st.item)) {
               const bDur = st.burnTime || (state.settings.burnGrace || 6.5) * diff.burnGraceScale;
-              st.burnProgress = clamp(st.burnProgress + dt / bDur, 0, 1);
+              st.burnProgress = clamp(st.burnProgress + stoveDt / bDur, 0, 1);
+              st.lastWorkedAt = now;
               if (st.burnProgress >= 1) {
                 st.item = makeIngredient(st.item.id, 'burnt');
                 st.burnProgress = 0;
@@ -4665,7 +4770,8 @@ export function createCloudStore(options = {}) {
               return st;
             }
             if (st.item.state === 'burnt' && !st.onFire) {
-              st.burntTimer = (st.burntTimer || 0) + dt;
+              st.burntTimer = (st.burntTimer || 0) + stoveDt;
+              st.lastWorkedAt = now;
               if (st.burntTimer >= BURNT_FIRE_DELAY) {
                 st.onFire = true;
                 st.burntTimer = BURNT_FIRE_DELAY;
@@ -5637,6 +5743,7 @@ export function createCloudStore(options = {}) {
           pendingRoundSpawnSnap = false;
           actingLeaderUntil = 0;
           lastLeaderTickWrittenAt = 0;
+          localHoldFxAccum = 0;
           state.isRushTime = false;
           state.isFever = false;
           state.rushBannerTimer = 0;
@@ -5814,8 +5921,13 @@ export function createCloudStore(options = {}) {
         const fx = Number(me.facingX.toFixed(2));
         const fy = Number(me.facingY.toFixed(2));
         const mv = Boolean(me.moving);
-        const vx = mv && dt > 0 ? Number(clamp((me.x - prevMeX) / dt, -14, 14).toFixed(2)) : 0;
-        const vy = mv && dt > 0 ? Number(clamp((me.y - prevMeY) / dt, -14, 14).toFixed(2)) : 0;
+        const sendDt = lastPosSentAt > 0 && now > lastPosSentAt ? clamp((now - lastPosSentAt) / 1000, 0.03, 0.25) : Math.max(dt, 0.016);
+        const vx = mv
+          ? Number(clamp(lastSentPos ? (px - lastSentPos.x) / sendDt : (me.x - prevMeX) / Math.max(dt, 0.016), -12, 12).toFixed(2))
+          : 0;
+        const vy = mv
+          ? Number(clamp(lastSentPos ? (py - lastSentPos.y) / sendDt : (me.y - prevMeY) / Math.max(dt, 0.016), -12, 12).toFixed(2))
+          : 0;
         const posChanged = !lastSentPos
           || lastSentPos.x !== px
           || lastSentPos.y !== py
@@ -5841,13 +5953,39 @@ export function createCloudStore(options = {}) {
         }
       }
 
-      // Throttled hold-to-work pulse (~180ms), paused while stunned without clearing holdingInteract
+      // Throttled hold-to-work pulse (~180ms) + smooth 60fps local animation/progress/FX
       if (!isStunned(me, now) && me.holdingInteract) {
-        if (me.heldItem?.kind === 'extinguisher' && me.targetStationKey && state.stations[me.targetStationKey]?.onFire) {
+        const hSt = me.targetStationKey ? state.stations[me.targetStationKey] : null;
+        const canExtHold = Boolean(me.heldItem?.kind === 'extinguisher' && hSt?.type === 'stove' && hSt.onFire);
+        const canChopHold = Boolean(!me.heldItem && hSt?.type === 'chopping' && hSt.item && getChopResult(hSt.item));
+        const canMixHold = Boolean(!me.heldItem && hSt?.type === 'mixer' && hSt.item && getMixResult(hSt.item));
+        const canWashHold = Boolean(!me.heldItem && hSt?.type === 'sink' && hSt.dirtyCount > 0);
+        if (canExtHold || canChopHold || canMixHold || canWashHold) {
           me.workingStationKey = me.targetStationKey;
           me.workPulse = 1.0;
-        } else if (me.heldItem?.kind === 'extinguisher') {
+          if (canChopHold) {
+            hSt.progress = Math.min(0.96, (hSt.progress || 0) + dt / (state.settings.chopTaps * 0.34));
+          } else if (canMixHold) {
+            hSt.progress = Math.min(0.96, (hSt.progress || 0) + dt * MIX_HOLD_RATE);
+          } else if (canWashHold) {
+            hSt.washProgress = Math.min(0.96, (hSt.washProgress || 0) + dt * WASH_HOLD_RATE);
+          } else if (canExtHold) {
+            hSt.extinguishProgress = Math.min(0.96, (hSt.extinguishProgress || 0) + dt / EXTINGUISH_DURATION);
+          }
+          if (canChopHold || canMixHold || canWashHold) {
+            localHoldFxAccum += dt;
+            if (localHoldFxAccum >= 0.24) {
+              localHoldFxAccum = 0;
+              if (canChopHold) emit({ type: 'chop', x: hSt.col + 0.5, y: hSt.row + 0.5, itemId: hSt.item.id });
+              else if (canMixHold) emit({ type: 'mix', x: hSt.col + 0.5, y: hSt.row + 0.5, itemId: hSt.item.id });
+              else emit({ type: 'wash', x: hSt.col + 0.5, y: hSt.row + 0.5 });
+            }
+          } else {
+            localHoldFxAccum = 0;
+          }
+        } else {
           me.workingStationKey = null;
+          localHoldFxAccum = 0;
         }
         holdSyncAccum += dt;
         if (holdSyncAccum >= 0.18 && !holdWorkInFlight && !interactInFlight) {
@@ -5856,19 +5994,21 @@ export function createCloudStore(options = {}) {
           handleHoldWorkPulse(pulseDt).catch((err) => reportSyncError('hold', err));
         }
       } else {
-        if (me.heldItem?.kind === 'extinguisher') me.workingStationKey = null;
+        me.workingStationKey = null;
+        localHoldFxAccum = 0;
         holdSyncAccum = 0;
       }
     }
 
-    // Real-time remote teammate dead-reckoning + frame-rate-independent smoothing
-    const smoothAlpha = 1 - Math.exp(-16 * dt);
+    // Real-time remote teammate damped dead-reckoning + gentle frame-rate-independent smoothing
+    const smoothAlpha = 1 - Math.exp(-10.5 * dt);
     for (const [uid, pl] of Object.entries(state.players)) {
       if (uid === localUid) continue;
       if (typeof pl.targetX === 'number' && typeof pl.targetY === 'number') {
-        const netAgeSec = pl.lastNetAt ? clamp((now - pl.lastNetAt) / 1000, 0, 0.16) : 0;
-        const predX = pl.moving ? pl.targetX + (pl.netVx || 0) * netAgeSec : pl.targetX;
-        const predY = pl.moving ? pl.targetY + (pl.netVy || 0) * netAgeSec : pl.targetY;
+        const rawAge = pl.lastNetAt ? clamp((now - pl.lastNetAt) / 1000, 0, 0.22) : 0;
+        const effAge = rawAge * Math.max(0, 1 - rawAge * 2.4);
+        const predX = pl.moving ? pl.targetX + (pl.netVx || 0) * effAge : pl.targetX;
+        const predY = pl.moving ? pl.targetY + (pl.netVy || 0) * effAge : pl.targetY;
         const dx = predX - pl.x;
         const dy = predY - pl.y;
         const dist = Math.hypot(dx, dy);
@@ -5895,6 +6035,21 @@ export function createCloudStore(options = {}) {
       for (const order of state.orders) {
         if (typeof order.timeLeft === 'number' && order.timeLeft > 0.1) {
           order.timeLeft = Math.max(0.1, order.timeLeft - dt);
+        }
+      }
+    }
+
+    // Smooth 60fps client-side stove progress interpolation (leader tx remains authoritative for state flips)
+    if (!inCountdown && state.stations) {
+      for (const st of Object.values(state.stations)) {
+        if (st.type !== 'stove' || !st.item || st.onFire) continue;
+        const rule = getCookResult(st.item);
+        if (rule) {
+          const dur = st.cookTime || state.settings.cookTime || rule.cookTime;
+          st.cookProgress = Math.min(0.98, (st.cookProgress || 0) + dt / dur);
+        } else if (isCookedOnStove(st.item)) {
+          const bDur = st.burnTime || (state.settings.burnGrace || 6.5);
+          st.burnProgress = Math.min(0.98, (st.burnProgress || 0) + dt / bDur);
         }
       }
     }
@@ -6016,8 +6171,11 @@ export function createCloudStore(options = {}) {
       backend.subscribe(`rooms/${targetCode}/groups/${targetGroupId}`, (grp) => {
         if (!grp) return;
         roomGroups[targetGroupId] = grp;
+        if (actingLeaderUntil > 0 && Number(grp.lastTickAt) > lastLeaderTickWrittenAt + 50) {
+          actingLeaderUntil = 0;
+        }
         const worldSig = buildNonPositionGroupSig(grp);
-        if (state.phase === 'playing' && lastWorldSig !== null && worldSig === lastWorldSig) {
+        if (state.phase === 'playing' && !pendingRoundSpawnSnap && lastWorldSig !== null && worldSig === lastWorldSig) {
           // Position-only update: skip heavy parseLayout/deepClone/HUD DOM sync
           syncRemotePlayersFast(grp.players);
           return;
@@ -6655,6 +6813,7 @@ export function createCloudStore(options = {}) {
     pendingRoundSpawnSnap = false;
     actingLeaderUntil = 0;
     lastLeaderTickWrittenAt = 0;
+    localHoldFxAccum = 0;
     remotePosCache = {};
     closedEmitted = false;
     autoEndSentStartAt = 0;

@@ -427,6 +427,24 @@ export function canAddToPlate(plate, item) {
     if (item?.state === 'burnt') {
       return { ok: false, reason: '탄 재료는 쓰레기통에 버려주세요!' };
     }
+    if (item?.id === 'tomato' && item?.state === 'puree') {
+      return { ok: false, reason: '🔥 토마토 퓨레는 화덕에 끓여 수프로 만든 뒤 접시에 담아주세요!' };
+    }
+    if (item?.id === 'meat' && item?.state === 'chopped') {
+      return { ok: false, reason: '🔥 다진 패티는 화덕에 구운 뒤 접시에 담아주세요!' };
+    }
+    if (item?.id === 'tomato' && item?.state === 'raw') {
+      return { ok: false, reason: '생 토마토는 🔪도마(썰기) 또는 🌀믹서→🔥화덕(수프) 후 담아주세요!' };
+    }
+    if (item?.id === 'berry' && item?.state === 'raw') {
+      return { ok: false, reason: '생 딸기는 🌀믹서로 갈아 퓨레로 만든 뒤 담아주세요!' };
+    }
+    if (item?.id === 'lettuce' && item?.state === 'raw') {
+      return { ok: false, reason: '양상추는 🔪도마에서 썬 뒤 담아주세요!' };
+    }
+    if (item?.id === 'meat' && item?.state === 'raw') {
+      return { ok: false, reason: '생고기는 🔪도마(다지기) → 🔥화덕(굽기) 후 담아주세요!' };
+    }
     return { ok: false, reason: '먼저 손질·조리한 재료를 담아주세요!' };
   }
   const candidate = [...plate.contents, { id: item.id, state: item.state }];
